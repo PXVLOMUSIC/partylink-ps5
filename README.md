@@ -17,7 +17,7 @@
   <img src="https://img.shields.io/badge/Platform-PS5%20Homebrew%20(PPSA99500)-1e293b?style=for-the-badge" alt="PS5 Homebrew" />
   <img src="https://img.shields.io/badge/Voice-Opus%2048%20kHz%20WebRTC-22c55e?style=for-the-badge" alt="Opus 48 kHz" />
   <img src="https://img.shields.io/badge/Video-HD%20Clips%20960x540@60fps-38bdf8?style=for-the-badge" alt="HD Video Clips" />
-  <img src="https://img.shields.io/badge/Languages-6%20(ES%2FEN%2FFR%2FDE%2FPT%2FZH)-a855f7?style=for-the-badge" alt="6 Languages" />
+  <img src="https://img.shields.io/badge/Languages-5%20(ES%2FEN%2FFR%2FDE%2FPT)-a855f7?style=for-the-badge" alt="5 Languages" />
   <img src="https://img.shields.io/badge/License-MIT-slate?style=for-the-badge" alt="MIT License" />
 </p>
 
@@ -75,7 +75,7 @@ It runs **100% standalone on the PS5** (no PC required at runtime) and also serv
   - Real-time group and DM chat, sticker packs, image viewer, voice message playback, and automatic YouTube link previews (thumbnail + title).
   - **Built-in HD Video Clip Player (`960×540 @ 60 fps` + 48 kHz AAC):** Play shared PSN gameplay clips directly on the PS5 with play/pause and timeline scrubbing, while automatically muting menu ambient music.
 - **Share Screen Viewer (Beta):** Receive incoming friend Share Screen H.264 streams in theater or floating PiP mode.
-- **Companion Web UI (`http://<PS5-IP>:8095/`):** Control parties, volume, chat, and settings from your phone or PC without leaving your game. Includes **6 languages** (`ES`, `EN`, `FR`, `DE`, `PT`, `ZH`) and **8 built-in dual-gradient themes** plus a custom theme creator.
+- **Companion Web UI (`http://<PS5-IP>:8095/`):** Control parties, volume, chat, and settings from your phone or PC without leaving your game. Includes **5 languages** (`ES`, `EN`, `FR`, `DE`, `PT`) and **8 built-in dual-gradient themes** plus a custom theme creator.
 
 ---
 

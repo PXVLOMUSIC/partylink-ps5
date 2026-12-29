@@ -17,7 +17,7 @@
   <img src="https://img.shields.io/badge/Plataforma-PS5%20Homebrew%20(PPSA99500)-1e293b?style=for-the-badge" alt="PS5 Homebrew" />
   <img src="https://img.shields.io/badge/Voz-Opus%2048%20kHz%20WebRTC-22c55e?style=for-the-badge" alt="Opus 48 kHz" />
   <img src="https://img.shields.io/badge/V%C3%ADdeo-Clips%20HD%20960x540@60fps-38bdf8?style=for-the-badge" alt="Clips HD" />
-  <img src="https://img.shields.io/badge/Idiomas-6%20(ES%2FEN%2FFR%2FDE%2FPT%2FZH)-a855f7?style=for-the-badge" alt="6 Idiomas" />
+  <img src="https://img.shields.io/badge/Idiomas-5%20(ES%2FEN%2FFR%2FDE%2FPT)-a855f7?style=for-the-badge" alt="5 Idiomas" />
   <img src="https://img.shields.io/badge/Licencia-MIT-slate?style=for-the-badge" alt="Licencia MIT" />
 </p>
 
@@ -76,7 +76,7 @@ Funciona de forma **100 % autónoma en la PS5** (no hace falta PC en tiempo de e
   - Chat de grupo y mensajes directos en tiempo real, packs de stickers, visor de imágenes, notas de voz y previsualización automática de enlaces de YouTube (miniatura + título).
   - **Reproductor integrado de videoclips HD (`960×540 @ 60 fps` + AAC 48 kHz):** reproduce clips compartidos en los chats directamente en la PS5 con pausa y avance/retroceso, silenciando automáticamente la música del menú.
 - **Visor de Pantalla Compartida (Beta):** recibe retransmisiones H.264 de amigos en modo teatro o ventana flotante PiP.
-- **Panel Web para móvil/PC (`http://<IP-PS5>:8095/`):** controla llamadas, volumen, chat y ajustes desde el móvil sin salir del juego. Incluye **6 idiomas** (`ES`, `EN`, `FR`, `DE`, `PT`, `ZH`) y **8 temas degradados** más creador de temas propios.
+- **Panel Web para móvil/PC (`http://<IP-PS5>:8095/`):** controla llamadas, volumen, chat y ajustes desde el móvil sin salir del juego. Incluye **5 idiomas** (`ES`, `EN`, `FR`, `DE`, `PT`) y **8 temas degradados** más creador de temas propios.
 
 ---
 
