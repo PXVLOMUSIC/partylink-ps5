@@ -78,6 +78,9 @@ It runs **100% standalone on the PS5** (no PC required at runtime) and also serv
 - Active internet connection on the PS5.
 - A PlayStation Network account (see the safety notice above).
 
+> [!IMPORTANT]
+> **Firmware Compatibility:** PartyLink v1.0.0 has currently been tested **only on PS5 Firmware 14.00**. Other jailbroken firmwares have not been tested yet — if you try it on another firmware, please open an Issue to share whether it works!
+
 ---
 
 ### Option A: Native PS5 App (Recommended)
