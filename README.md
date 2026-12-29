@@ -37,6 +37,22 @@ It runs **100% standalone on the PS5** (no PC required at runtime) and also serv
 
 ---
 
+## Screenshots
+
+<p align="center">
+  <img src="assets/screenshots/04_sala_de_voz.jpg" alt="Active Voice Party with Live Mic Spectrum and Per-Friend Volume" width="780" />
+  <br />
+  <em>Active Voice Party — live microphone spectrum, per-friend volume/mute controls, and background game-mixed audio</em>
+</p>
+
+| Social Hub (Friends & Parties) | Settings, Themes & Interactive Notifications |
+| :---: | :---: |
+| <img src="assets/screenshots/01_social.jpg" alt="Social Hub" width="420" /> | <img src="assets/screenshots/05_ajustes_notificacion.jpg" alt="Settings and Notifications" width="420" /> |
+| **Group Chat & Shared Images** | **HD Video Clip Previews & Playback** |
+| <img src="assets/screenshots/02_chats_imagenes.jpg" alt="Group Chat Images" width="420" /> | <img src="assets/screenshots/03_chats_videoclip.jpg" alt="HD Video Clip Preview" width="420" /> |
+
+---
+
 ## Key Features
 
 - **Native 60 FPS PS5 App (`PPSA99500`):** Full DualSense-controlled interface with smooth navigation, friend profiles (avatars, bio, PS Plus badge, trophy summary), social actions (add, accept/decline requests, remove, block), and auto-launching background daemon.
