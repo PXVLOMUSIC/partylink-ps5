@@ -5,6 +5,10 @@
 <h1 align="center">PartyLink for PS5</h1>
 
 <p align="center">
+  <strong>English</strong> · <a href="README.es.md">Español</a>
+</p>
+
+<p align="center">
   <strong>Native PlayStation 5 Homebrew App & Background Voice Daemon for PSN Parties, Friends, Messaging & HD Video Clips — without linking your PSN account to the console.</strong>
 </p>
 

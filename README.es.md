@@ -1,0 +1,170 @@
+<p align="center">
+  <img src="assets/banner.jpg" alt="PartyLink Banner" width="780" />
+</p>
+
+<h1 align="center">PartyLink para PS5</h1>
+
+<p align="center">
+  <a href="README.md">English</a> · <strong>Español</strong>
+</p>
+
+<p align="center">
+  <strong>Aplicación homebrew nativa de PlayStation 5 y demonio de voz en segundo plano para unirte a grupos oficiales de PSN, chatear y ver clips HD con amigos en consolas sin liberar — sin vincular tu cuenta de PSN a la consola y sin usar Discord.</strong>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Release-v1.0.0-0070d1?style=for-the-badge" alt="Release v1.0.0" />
+  <img src="https://img.shields.io/badge/Plataforma-PS5%20Homebrew%20(PPSA99500)-1e293b?style=for-the-badge" alt="PS5 Homebrew" />
+  <img src="https://img.shields.io/badge/Voz-Opus%2048%20kHz%20WebRTC-22c55e?style=for-the-badge" alt="Opus 48 kHz" />
+  <img src="https://img.shields.io/badge/V%C3%ADdeo-Clips%20HD%20960x540@60fps-38bdf8?style=for-the-badge" alt="Clips HD" />
+  <img src="https://img.shields.io/badge/Idiomas-6%20(ES%2FEN%2FFR%2FDE%2FPT%2FZH)-a855f7?style=for-the-badge" alt="6 Idiomas" />
+  <img src="https://img.shields.io/badge/Licencia-MIT-slate?style=for-the-badge" alt="Licencia MIT" />
+</p>
+
+---
+
+## Descripción
+
+**PartyLink** (`PPSA99500`) es una aplicación homebrew nativa de PlayStation 5 con su propio demonio de fondo integrado (`partylink.elf`). Te permite unirte a **grupos de voz oficiales de PlayStation Network**, hablar con amigos que tengan **PS5, PS4 o la PlayStation App sin consola liberada**, ver mensajes y videoclips HD, y **seguir hablando en segundo plano mientras juegas** — todo sin iniciar sesión con tu cuenta de PSN en el perfil del sistema de la consola.
+
+Funciona de forma **100 % autónoma en la PS5** (no hace falta PC en tiempo de ejecución) e incluye un panel web para móvil/PC en `http://<IP-PS5>:8095/`.
+
+> [!IMPORTANT]
+> **Qué ES y qué NO es PartyLink**
+> PartyLink **NO** es un mod ni un bypass para jugar multijugador online en una PS5 liberada. Es exclusivamente una aplicación social y de grupos de voz para poder hablar y chatear con tus amigos en consolas originales sin depender de Discord.
+
+> [!WARNING]
+> **Seguridad de la cuenta, aislamiento técnico y riesgo de baneo**
+> Conectarse a servicios de PlayStation Network desde una consola liberada siempre conlleva un riesgo inherente y **nadie puede garantizar un 0 % de riesgo de baneo**.
+> - **Cómo funciona por dentro:** el sistema operativo de la PS5 **nunca** inicia sesión en PSN ni vincula tu cuenta al perfil de la consola, así que puedes mantener bloqueadas las actualizaciones de firmware de Sony por DNS como siempre. PartyLink usa su propio cliente HTTPS/WebRTC independiente (`mbedTLS`) que se comunica únicamente con las **APIs móviles de la PlayStation App** mediante OAuth móvil (`npsso`), sin tocar el stack de PSN del sistema, sin enviar nunca tu Console ID (`IDPS`) ni versión de firmware, y sin publicar Share Screen saliente.
+> - **Nunca metes tu email ni contraseña en la app:** solo pegas el token `npsso` obtenido desde la web oficial de Sony, que se guarda únicamente en local en tu PS5 (`/data/partylink/config.json`).
+> - Usar tu cuenta principal queda estrictamente **bajo tu responsabilidad**. El autor la utiliza personalmente sin problemas hasta la fecha; si algún día ocurriera cualquier incidencia, se avisaría públicamente al instante.
+
+> [!NOTE]
+> **Código abierto y transparencia**
+> PartyLink es un proyecto gratuito y sin ánimo de lucro creado con desarrollo asistido por IA para resolver un problema real y aportar a la comunidad de PS5. Todo el código fuente está abierto bajo licencia MIT para que cualquiera pueda auditarlo, compilarlo, traducirlo o mejorarlo.
+
+---
+
+## Capturas en PS5
+
+<p align="center">
+  <img src="assets/screenshots/04_sala_de_voz.jpg" alt="Sala de voz activa con espectro de micrófono y volumen por amigo" width="780" />
+  <br />
+  <em>Sala de voz activa — espectro de micrófono en tiempo real, volumen/silencio por amigo y voz mezclada en segundo plano mientras juegas</em>
+</p>
+
+| Centro social (Amigos y Grupos) | Ajustes, Temas y Notificaciones Interactivas |
+| :---: | :---: |
+| <img src="assets/screenshots/01_social.jpg" alt="Centro social" width="420" /> | <img src="assets/screenshots/05_ajustes_notificacion.jpg" alt="Ajustes y notificaciones" width="420" /> |
+| **Chat de grupo e imágenes compartidas** | **Previsualización y reproducción de clips HD** |
+| <img src="assets/screenshots/02_chats_imagenes.jpg" alt="Imágenes en chat" width="420" /> | <img src="assets/screenshots/03_chats_videoclip.jpg" alt="Videoclip en chat" width="420" /> |
+
+---
+
+## Características principales
+
+- **App nativa de PS5 a 60 fps (`PPSA99500`):** interfaz controlada íntegramente con el DualSense, perfiles de amigos (avatares, biografía, PS Plus y trofeos), acciones sociales (añadir, aceptar/rechazar solicitudes, eliminar, bloquear) y arranque automático del demonio integrado.
+- **Voz en grupo en segundo plano (`Opus 48 kHz` por WebRTC):**
+  - Captura el micrófono del DualSense o auriculares (`libSceAudioIn`) y mezcla la voz entrante sobre los juegos activos (`libSceAudioOut` mediante `ScePartyDaemon`) — **puedes cerrar PartyLink y abrir cualquier juego sin salir de la llamada**.
+  - WebRTC nativo (`ICE` + `DTLS-SRTP` + `Opus 48 kHz` + canal lógico E2E `rtcBridge`) para llamadas estables y de baja latencia.
+  - Volumen individual por amigo (`0–200 %`) y silencio guardados entre sesiones, ganancia de micrófono, volumen general, silenciar/ensordecer y selección de salida (**Auriculares / Mando / TV**).
+- **WebSocket Push real de Sony (`np-pushpacket`):**
+  - Presencia en línea real (tus amigos en PS5 / PlayStation App te ven conectado) y detección de estado en línea en **PS5, PS4, PlayStation App y PC**.
+  - Notificaciones interactivas dentro de la app con barra de tiempo animada, duración/sonido personalizables y botones rápidos (**Unirse** / **Contestar**). Al salir de la app, los avisos saltan como notificaciones del sistema.
+- **Mensajería y multimedia:**
+  - Chat de grupo y mensajes directos en tiempo real, packs de stickers, visor de imágenes, notas de voz y previsualización automática de enlaces de YouTube (miniatura + título).
+  - **Reproductor integrado de videoclips HD (`960×540 @ 60 fps` + AAC 48 kHz):** reproduce clips compartidos en los chats directamente en la PS5 con pausa y avance/retroceso, silenciando automáticamente la música del menú.
+- **Visor de Pantalla Compartida (Beta):** recibe retransmisiones H.264 de amigos en modo teatro o ventana flotante PiP.
+- **Panel Web para móvil/PC (`http://<IP-PS5>:8095/`):** controla llamadas, volumen, chat y ajustes desde el móvil sin salir del juego. Incluye **6 idiomas** (`ES`, `EN`, `FR`, `DE`, `PT`, `ZH`) y **8 temas degradados** más creador de temas propios.
+
+---
+
+## Guía de instalación
+
+### Requisitos
+- Una PlayStation 5 liberada con **FTP** (ej. `ftpsrv` / `etaHEN`) e **Itemzflow** o **Homebrew Launcher**.
+- Conexión a internet activa en la PS5 (puedes mantener el bloqueo de actualizaciones de Sony por DNS).
+- Una cuenta de PlayStation Network (lee el aviso de seguridad de arriba).
+
+> [!IMPORTANT]
+> **Compatibilidad de firmware:** PartyLink v1.0.0 ha sido testeado actualmente **solo en PS5 Firmware 14.00**. Otros firmwares liberados aún no han sido probados; si lo pruebas en otro firmware, abre un *Issue* en GitHub para compartir si te funciona.
+
+---
+
+### Opción A: Aplicación nativa de PS5 (Recomendada)
+
+1. **Descarga la última versión**
+   Ve a la sección [Releases](https://github.com/PXVLOMUSIC/partylink-ps5/releases) y descarga **`PartyLink-v1.0.0-PPSA99500.zip`**.
+
+2. **Descomprime el archivo**
+   Obtendrás una carpeta llamada `PPSA99500` con `eboot.bin`, `sce_sys/` y `assets/partylink.elf`.
+
+3. **Copia `PPSA99500` a tu PS5**
+   - **Por FTP (recomendado):** conéctate con FileZilla o WinSCP (puerto habitual `2121`) y sube la carpeta `PPSA99500` completa a:
+     ```text
+     /data/homebrew/PPSA99500
+     ```
+   - **Por USB:** copia `PPSA99500` a un pendrive y pásala a `/data/homebrew/PPSA99500` con el gestor de archivos de Itemzflow o PS5-Xplorer.
+
+4. **Abre PartyLink**
+   - Abre **Itemzflow** (o **Homebrew Launcher**) y lanza **PartyLink**.
+   - Al arrancar, PartyLink lanza automáticamente su demonio de fondo (`assets/partylink.elf`). No necesitas enviar ningún payload desde un PC.
+
+---
+
+### Opción B: Solo demonio de fondo (Panel Web en móvil/PC)
+
+Si prefieres no abrir la app en la TV y manejar todo desde el navegador del móvil:
+
+1. Descarga **`partylink.elf`** desde [Releases](https://github.com/PXVLOMUSIC/partylink-ps5/releases).
+2. Envíalo a `elfldr` en el puerto `9021`:
+   ```bash
+   python scripts/deploy_ps5.py <IP-PS5> partylink.elf
+   ```
+3. Abre `http://<IP-PS5>:8095/` desde cualquier navegador en la misma red local.
+
+---
+
+### Inicio de sesión inicial (Token `npsso`)
+
+PartyLink utiliza el token `npsso` de 64 caracteres de la web oficial de Sony (nunca introduces tu email ni contraseña en la app). Solo tienes que hacerlo **una vez** (la sesión se renueva sola).
+
+1. En el navegador de tu móvil o PC, inicia sesión en **[playstation.com](https://www.playstation.com/)**.
+2. En ese mismo navegador, abre:
+   ```text
+   https://ca.account.sony.com/api/v1/ssocookie
+   ```
+3. Verás una respuesta corta como esta:
+   ```json
+   {"npsso":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
+   ```
+4. Copia los 64 caracteres que hay entre comillas (sin las comillas).
+5. Pégalo en PartyLink usando cualquiera de estas dos formas:
+   - **Desde tu móvil/PC (lo más cómodo):** abre `http://<IP-PS5>:8095/`, ve a **Ajustes → Cuenta PSN**, pega el `npsso` y pulsa **Guardar**.
+   - **Directamente en la PS5:** abre **PartyLink → Ajustes → Cuenta PSN** e introduce el código.
+
+> [!TIP]
+> **Seguir en llamada mientras juegas**
+> Si sales de PartyLink al menú de la PS5 o abres un juego **sin pulsar "Salir del grupo"**, tu llamada de voz se mantiene activa en segundo plano. Cuando quieras desconectarte, vuelve a entrar en PartyLink (o en `http://<IP-PS5>:8095/` desde el móvil) y pulsa **Salir del grupo**.
+
+---
+
+## Controles DualSense
+
+| Botón | Acción |
+| --- | --- |
+| **Cruceta / Stick izquierdo** | Navegar por menús, listas y tarjetas (mantén pulsada la cruceta para desplazamiento rápido) |
+| **L1 / R1** | Cambiar de pestaña (**Social**, **Chats**, **Grupo**, **Ajustes**) |
+| **Equis (`X`)** | Seleccionar / Abrir perfil / Unirse al grupo / Reproducir o pausar vídeo |
+| **Círculo (`O`)** | Volver / Cerrar ventana / Salir del reproductor |
+| **L2 / R2** | Retroceder / avanzar en el reproductor de videoclips HD |
+| **Options** | Actualizar / acciones rápidas |
+
+---
+
+## Licencia y aviso legal
+
+Publicado bajo **[Licencia MIT](LICENSE)**.
+
+Este proyecto tiene fines estrictamente educativos y de investigación homebrew en hardware de tu propiedad. No incluye SDKs propietarios ni recursos con derechos de autor de Sony. PlayStation, PS5, DualSense y PlayStation Network son marcas registradas de Sony Interactive Entertainment Inc.
