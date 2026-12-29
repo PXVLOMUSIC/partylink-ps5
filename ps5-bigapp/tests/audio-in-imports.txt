@@ -1,0 +1,5 @@
+sceAudioInInit SxQprgjttKE
+sceAudioInOpen 5NE8Sjc7VC8
+sceAudioInInput LozEOU8+anM
+sceAudioInGetSilentState BohEAQ7DlUE
+sceAudioInClose Jh6WbHhnI68

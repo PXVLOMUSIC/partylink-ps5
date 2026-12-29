@@ -1,0 +1,31 @@
+# Build artifacts & compiled libraries
+ps5-payload/build/
+ps5-payload/third_party/*/lib/*.a
+ps5-payload/third_party/*/src/
+ps5-bigapp/build/
+ps5-bigapp/dist/
+ps5-bigapp/.deps/
+ps5-bigapp/.local/
+*.elf
+*.o
+*.a
+*.pkg
+*.log
+
+# Local secrets, personal galleries & release archives (NEVER commit!)
+config.json
+favorites.json
+*.npsso
+.env
+motor/secrets/
+local-releases/
+releases/
+Galeria/
+**/avatars.dat
+**/test-libs/
+
+# Python / OS / Editor
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

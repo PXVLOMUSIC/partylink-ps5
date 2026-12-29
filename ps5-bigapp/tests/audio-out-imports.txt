@@ -1,0 +1,4 @@
+sceAudioOutInit JfEPXVxhFqA
+sceAudioOutOpen ekNvsT22rsY
+sceAudioOutOutput QOQtbeDqsT4
+sceAudioOutClose s1--uE9mBFw

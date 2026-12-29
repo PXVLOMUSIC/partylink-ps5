@@ -1,0 +1,206 @@
+<p align="center">
+  <img src="assets/banner.jpg" alt="PartyLink Banner" width="780" />
+</p>
+
+<h1 align="center">PartyLink for PS5</h1>
+
+<p align="center">
+  <strong>Native PlayStation 5 Homebrew App & Background Voice Daemon for PSN Parties, Friends, Messaging & HD Video Clips — without linking your PSN account to the console.</strong>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Release-v1.0.0-0070d1?style=for-the-badge" alt="Release v1.0.0" />
+  <img src="https://img.shields.io/badge/Platform-PS5%20Homebrew%20(PPSA99500)-1e293b?style=for-the-badge" alt="PS5 Homebrew" />
+  <img src="https://img.shields.io/badge/Voice-Opus%2048%20kHz%20WebRTC-22c55e?style=for-the-badge" alt="Opus 48 kHz" />
+  <img src="https://img.shields.io/badge/Video-HD%20Clips%20960x540@60fps-38bdf8?style=for-the-badge" alt="HD Video Clips" />
+  <img src="https://img.shields.io/badge/Languages-6%20(ES%2FEN%2FFR%2FDE%2FPT%2FZH)-a855f7?style=for-the-badge" alt="6 Languages" />
+  <img src="https://img.shields.io/badge/License-MIT-slate?style=for-the-badge" alt="MIT License" />
+</p>
+
+---
+
+## Overview
+
+**PartyLink** (`PPSA99500`) is a native PlayStation 5 homebrew application paired with an auto-launching background daemon (`partylink.elf`). It lets you join official **PlayStation Network voice parties**, chat with friends on retail PS5, PS4, or the PlayStation App, view messages and HD video clips, and keep talking **in the background while playing games** — all without signing your PSN account into the jailbroken console's system profile.
+
+It runs **100% standalone on the PS5** (no PC required at runtime) and also serves a companion mobile/desktop web interface at `http://<PS5-IP>:8095/`.
+
+> [!WARNING]
+> **Account Safety & Ban Risk Disclaimer**
+> Connecting to PlayStation Network from a jailbroken console always carries inherent risk. **Nobody can guarantee a 100% ban-free experience.**
+> - PartyLink authenticates using the standard mobile OAuth flow (`npsso`), keeps your PSN account completely unlinked from the console's system profile, and intentionally **does not** publish outgoing Share Screen streams.
+> - Using your main PSN account is strictly **at your own risk**. The author uses it personally and has had no account issues to date; if any issue ever occurs, it will be reported publicly immediately.
+
+> [!NOTE]
+> **Open-Source & Transparency**
+> PartyLink is a free, non-profit community project created with AI-assisted development to learn and contribute to the PS5 homebrew scene. All source code is open for anyone to audit, build, translate, or improve.
+
+---
+
+## Key Features
+
+- **Native 60 FPS PS5 App (`PPSA99500`):** Full DualSense-controlled interface with smooth navigation, friend profiles (avatars, bio, PS Plus badge, trophy summary), social actions (add, accept/decline requests, remove, block), and auto-launching background daemon.
+- **Background Party Voice (`48 kHz Opus` over WebRTC):**
+  - Captures your DualSense/headset mic (`libSceAudioIn`) and mixes incoming party voice over active games (`libSceAudioOut` via `ScePartyDaemon`) — **voice stays connected even after you close PartyLink to play a game**.
+  - Native ICE + DTLS-SRTP (`AES-128-GCM`) + Opus 48 kHz + `rtcBridge` logical E2E DataChannel for fast, stable, continuous multi-user voice calls.
+  - Per-friend volume (`0–200%`) and mute persisted across sessions, microphone input gain slider, master volume, mute/deafen, and audio output routing (**Headset / Controller / TV**).
+- **Real-Time Sony Push WebSocket (`np-pushpacket`):**
+  - Genuine online presence (you appear online to friends on PS5 / PlayStation App) and live presence for friends on **PS5, PS4, PlayStation App, and PC**.
+  - Interactive in-app PlayStation-style notifications with animated countdown bar, custom duration/sound settings, and quick actions (**Join Party** / **Reply**). System notifications appear automatically when PartyLink is in the background.
+- **Messaging & Rich Media:**
+  - Real-time group and DM chat, sticker packs, image viewer, voice message playback, and automatic YouTube link previews (thumbnail + title).
+  - **Built-in HD Video Clip Player (`960×540 @ 60 fps` + 48 kHz AAC):** Play shared PSN gameplay clips directly on the PS5 with play/pause and timeline scrubbing, while automatically muting menu ambient music.
+- **Share Screen Viewer (Beta):** Receive incoming friend Share Screen H.264 streams in theater or floating PiP mode.
+- **Companion Web UI (`http://<PS5-IP>:8095/`):** Control parties, volume, chat, and settings from your phone or PC without leaving your game. Includes **6 languages** (`ES`, `EN`, `FR`, `DE`, `PT`, `ZH`) and **8 built-in dual-gradient themes** plus a custom theme creator.
+
+---
+
+## Installation Guide
+
+### Requirements
+- A jailbroken PlayStation 5 with **FTP** (e.g., `ftpsrv` / `etaHEN`) and **Itemzflow** or **Homebrew Launcher**.
+- Active internet connection on the PS5.
+- A PlayStation Network account (see the safety notice above).
+
+---
+
+### Option A: Native PS5 App (Recommended)
+
+1. **Download the latest release**
+   Go to the [Releases](https://github.com/PXVLOMUSIC/partylink-ps5/releases) page and download **`PartyLink-v1.0.0-PPSA99500.zip`**.
+
+2. **Extract the archive**
+   Unzip the file on your PC. You will get a single folder named `PPSA99500` containing:
+   ```text
+   PPSA99500/
+   ├── eboot.bin
+   ├── sce_sys/
+   │   ├── icon0.png
+   │   ├── pic0.png
+   │   └── param.json
+   └── assets/
+       ├── partylink.elf
+       ├── audio/
+       ├── fonts/
+       └── images/
+   ```
+
+3. **Copy `PPSA99500` to your PS5**
+   - **Via FTP (recommended):** Connect to your PS5 with FileZilla or WinSCP (typically port `2121`) and upload the entire `PPSA99500` folder to:
+     ```text
+     /data/homebrew/PPSA99500
+     ```
+   - **Via USB:** Copy `PPSA99500` to a USB drive and copy it to `/data/homebrew/PPSA99500` using Itemzflow's file manager or PS5-Xplorer.
+
+4. **Launch PartyLink**
+   - Open **Itemzflow** (or **Homebrew Launcher**), refresh your apps if needed, and launch **PartyLink**.
+   - On startup, PartyLink automatically launches its bundled background daemon (`assets/partylink.elf`). You do **not** need to send any payload manually from a PC.
+
+---
+
+### Option B: Standalone Background Daemon Only (Phone/PC Web UI)
+
+If you prefer not to open the TV app and only want to manage parties from your phone or PC browser:
+
+1. Download **`partylink.elf`** from [Releases](https://github.com/PXVLOMUSIC/partylink-ps5/releases).
+2. Send it to `elfldr` on port `9021`:
+   ```bash
+   python scripts/deploy_ps5.py <PS5-IP> partylink.elf
+   ```
+3. Open `http://<PS5-IP>:8095/` in any browser on the same local network.
+
+---
+
+### First-Time PSN Login (`npsso` Token)
+
+PartyLink uses Sony's standard 64-character `npsso` session cookie to authenticate via mobile OAuth. You only need to do this **once** (tokens refresh automatically in the background).
+
+1. On your phone or PC browser, sign in at **[playstation.com](https://www.playstation.com/)**.
+2. In the same browser, open:
+   ```text
+   https://ca.account.sony.com/api/v1/ssocookie
+   ```
+3. You will see a short JSON response like:
+   ```json
+   {"npsso":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
+   ```
+4. Copy the 64-character value inside the quotes (without the quotes).
+5. Enter your `npsso` token using either method:
+   - **From your phone/PC (easiest):** Open `http://<PS5-IP>:8095/`, go to **Settings → PSN Account**, paste your `npsso`, and click **Save**.
+   - **Directly on PS5:** Open **PartyLink → Settings → PSN Account** and enter the token.
+
+Your credentials are stored **locally on your PS5 only** in `/data/partylink/config.json` (permissions `0600`) and are never sent anywhere except official Sony PSN endpoints.
+
+> [!TIP]
+> **Staying in a Party While Playing Games**
+> When you exit PartyLink (returning to the PS5 Home Screen or launching a game) **without leaving the party**, your voice call stays active in the background. When you want to disconnect, open PartyLink (or `http://<PS5-IP>:8095/` on your phone) and press **Leave Party**.
+
+---
+
+## DualSense Controls
+
+| Button | Action |
+| --- | --- |
+| **D-Pad / Left Stick** | Navigate menus, lists, and cards (hold D-Pad for fast scroll) |
+| **L1 / R1** | Switch main tabs (**Friends**, **Groups**, **Active Call**, **Settings**) |
+| **Cross (`X`)** | Select / Open profile / Join party / Play or Pause media |
+| **Circle (`O`)** | Back / Close modal / Exit video player |
+| **L2 / R2** | Seek backward / forward in the HD Video Clip player |
+| **Options** | Quick refresh / context actions |
+
+---
+
+## Architecture
+
+```text
+┌────────────────────────────── PlayStation 5 ──────────────────────────────┐
+│                                                                           │
+│  PartyLink Native App (PPSA99500 — ps5-bigapp)                            │
+│    ├─ 60 FPS Native UI, DualSense Controls, In-App Interactive Toasts     │
+│    ├─ HD Video Clip Decoder (960×540@60fps H.264 + 48 kHz AAC)            │
+│    └─ Auto-launches bundled daemon ──► assets/partylink.elf               │
+│                                                                           │
+│  Background Daemon (partylink.elf — ps5-payload)                          │
+│    ├─ ScePartyDaemon Audio Cave (48 kHz Mic In + Game-Mixed Voice Out)    │
+│    ├─ WebRTC Engine (ICE + DTLS-SRTP + Opus 48 kHz + rtcBridge E2E DC)    │
+│    ├─ Sony Push WebSocket (np-pushpacket: online presence & live events)  │
+│    └─ Embedded REST & Web UI Server (http://<PS5-IP>:8095/)               │
+└───────────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Building from Source
+
+Requires **[ps5-payload-dev/sdk](https://github.com/ps5-payload-dev/sdk)** (tested on WSL2 Ubuntu 24.04).
+
+### 1. Build the Background Daemon (`partylink.elf`)
+```bash
+export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
+export PATH=$PS5_PAYLOAD_SDK/bin:$PATH
+
+# Build static Opus & mbedTLS dependencies (first time only)
+./scripts/build_libopus_ps5.sh
+./scripts/build_mbedtls_ps5.sh
+
+# Compile partylink.elf
+cd ps5-payload
+make all
+```
+
+### 2. Build the Native PS5 App (`PPSA99500`)
+Copy `ps5-payload/build/partylink.elf` into `ps5-bigapp/assets/partylink.elf`, then build `ps5-bigapp/` using its `Makefile` (`ps5-bigapp/Makefile`) to generate `dist/PPSA99500/eboot.bin`.
+
+---
+
+## Contributing
+
+Bug reports, pull requests, new UI translations, and code improvements are very welcome! If you run into an issue, please open a GitHub Issue with your PS5 firmware version and a short description of how to reproduce it.
+
+---
+
+## License & Disclaimer
+
+Released under the **[MIT License](LICENSE)**.
+
+This project is intended strictly for educational and homebrew research purposes on hardware you own. It does not include any Sony proprietary SDKs or copyrighted assets. PlayStation, PS5, DualSense, and PlayStation Network are registered trademarks of Sony Interactive Entertainment Inc.
