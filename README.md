@@ -25,10 +25,14 @@
 
 It runs **100% standalone on the PS5** (no PC required at runtime) and also serves a companion mobile/desktop web interface at `http://<PS5-IP>:8095/`.
 
+> [!IMPORTANT]
+> **What PartyLink Is (and Is NOT)**
+> PartyLink is **NOT** an online multiplayer mod or PSN bypass — it does **not** allow playing online multiplayer games on a jailbroken PS5. It is strictly a standalone social & voice-party client so you can talk and chat with friends on non-jailbroken PS5, PS4, and the PlayStation App without needing Discord.
+
 > [!WARNING]
-> **Account Safety & Ban Risk Disclaimer**
-> Connecting to PlayStation Network from a jailbroken console always carries inherent risk. **Nobody can guarantee a 100% ban-free experience.**
-> - PartyLink authenticates using the standard mobile OAuth flow (`npsso`), keeps your PSN account completely unlinked from the console's system profile, and intentionally **does not** publish outgoing Share Screen streams.
+> **Account Safety, Technical Isolation & Ban Risk Disclaimer**
+> Connecting to PlayStation Network from a jailbroken console always carries inherent risk, and **nobody can guarantee a 100% ban-free experience.**
+> - **How it works under the hood:** The PS5 OS itself **never** signs into PSN or links your account to the console profile, so you can keep Sony firmware update servers blocked via DNS as usual. PartyLink uses its own standalone HTTPS/WebRTC client (`mbedTLS`) talking strictly to **PlayStation App mobile endpoints** via mobile OAuth (`npsso`) — it never touches the console's system PSN stack, never sends your Console ID (`IDPS`) or firmware version, and intentionally **does not** publish outgoing Share Screen streams.
 > - Using your main PSN account is strictly **at your own risk**. The author uses it personally and has had no account issues to date; if any issue ever occurs, it will be reported publicly immediately.
 
 > [!NOTE]
