@@ -213,7 +213,8 @@ int psn_config_load(psn_config_t *out) {
 #else
     if (!f) {
         /* Migrate existing BigApp session seamlessly so users never have to re-login */
-        f = fopen("/mnt/sandbox/PPSA99500_000/download0/partylink/config.json", "rb");
+        f = fopen("/mnt/sandbox/PPSA99501_000/download0/partylink/config.json", "rb");
+        if (!f) f = fopen("/mnt/sandbox/PPSA99500_000/download0/partylink/config.json", "rb");
         need_save = 1;
     }
 #endif

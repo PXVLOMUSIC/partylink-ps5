@@ -16,7 +16,7 @@
 
 // Only accept known PartyLink installations, never a caller-provided destination.
 const char *psn_ota_root_from_link(const char *data, size_t len) {
-    static const char *const roots[]={"/data/homebrew/PSA99500","/data/homebrew/PPSA99500"};
+    static const char *const roots[]={"/data/homebrew/PPSA99501","/data/homebrew/PPSA99500","/data/homebrew/PSA99500"};
     if (!data || len>=96) return NULL;
     if (len && !data[len-1]) --len;
     while (len && (data[len-1]=='\r' || data[len-1]=='\n' || data[len-1]=='/')) --len;
@@ -25,13 +25,18 @@ const char *psn_ota_root_from_link(const char *data, size_t len) {
     return NULL;
 }
 const char *psn_ota_active_root(void) {
-    char link[96];
-    FILE *f=fopen("/user/app/PPSA99500/mount.lnk","rb");
-    if (!f) return NULL;
-    size_t n=fread(link,1,sizeof(link),f);
-    int ok=!ferror(f);
-    fclose(f);
-    return ok ? psn_ota_root_from_link(link,n) : NULL;
+    static const char *const links[]={"/user/app/PPSA99501/mount.lnk","/user/app/PPSA99500/mount.lnk"};
+    for (size_t i=0;i<sizeof(links)/sizeof(links[0]);++i) {
+        char link[96];
+        FILE *f=fopen(links[i],"rb");
+        if (!f) continue;
+        size_t n=fread(link,1,sizeof(link),f);
+        int ok=!ferror(f);
+        fclose(f);
+        const char *root = ok ? psn_ota_root_from_link(link,n) : NULL;
+        if (root) return root;
+    }
+    return NULL;
 }
 
 static int parse_version(const char *s, unsigned long out[3]) {

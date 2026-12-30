@@ -23,5 +23,5 @@ for base in ('assets','sce_sys'):
     for path in Path(base).rglob('*'):
         if path.is_file() and not path.name.endswith('-source.png'):
             check((app/path).read_bytes()==path.read_bytes(),f'Incorrect asset {path}')
-check(json.loads((app/'sce_sys/param.json').read_bytes())['titleId']=='PPSA99500','Unexpected title ID')
+check(json.loads((app/'sce_sys/param.json').read_bytes())['titleId']=='PPSA99501','Unexpected title ID')
 print('Package OK',hashlib.sha256((app/'eboot.bin').read_bytes()).hexdigest())

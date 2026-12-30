@@ -14,7 +14,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Release-v1.0.0-0070d1?style=for-the-badge" alt="Release v1.0.0" />
-  <img src="https://img.shields.io/badge/Plataforma-PS5%20Homebrew%20(PPSA99500)-1e293b?style=for-the-badge" alt="PS5 Homebrew" />
+  <img src="https://img.shields.io/badge/Plataforma-PS5%20Homebrew%20(PPSA99501)-1e293b?style=for-the-badge" alt="PS5 Homebrew" />
   <img src="https://img.shields.io/badge/Voz-Opus%2048%20kHz%20WebRTC-22c55e?style=for-the-badge" alt="Opus 48 kHz" />
   <img src="https://img.shields.io/badge/V%C3%ADdeo-Clips%20HD%20960x540@60fps-38bdf8?style=for-the-badge" alt="Clips HD" />
   <img src="https://img.shields.io/badge/Idiomas-5%20(ES%2FEN%2FFR%2FDE%2FPT)-a855f7?style=for-the-badge" alt="5 Idiomas" />
@@ -25,7 +25,7 @@
 
 ## Descripción
 
-**PartyLink** (`PPSA99500`) es una aplicación homebrew nativa de PlayStation 5 con su propio demonio de fondo integrado (`partylink.elf`). Te permite unirte a **grupos de voz oficiales de PlayStation Network**, hablar con amigos que tengan **PS5, PS4 o la PlayStation App sin consola liberada**, ver mensajes y videoclips HD, y **seguir hablando en segundo plano mientras juegas** — todo sin iniciar sesión con tu cuenta de PSN en el perfil del sistema de la consola.
+**PartyLink** (`PPSA99501`) es una aplicación homebrew nativa de PlayStation 5 con su propio demonio de fondo integrado (`partylink.elf`). Te permite unirte a **grupos de voz oficiales de PlayStation Network**, hablar con amigos que tengan **PS5, PS4 o la PlayStation App sin consola liberada**, ver mensajes y videoclips HD, y **seguir hablando en segundo plano mientras juegas** — todo sin iniciar sesión con tu cuenta de PSN en el perfil del sistema de la consola.
 
 Funciona de forma **100 % autónoma en la PS5** (no hace falta PC en tiempo de ejecución) e incluye un panel web para móvil/PC en `http://<IP-PS5>:8095/`.
 
@@ -64,7 +64,7 @@ Funciona de forma **100 % autónoma en la PS5** (no hace falta PC en tiempo de e
 
 ## Características principales
 
-- **App nativa de PS5 a 60 fps (`PPSA99500`):** interfaz controlada íntegramente con el DualSense, perfiles de amigos (avatares, biografía, PS Plus y trofeos), acciones sociales (añadir, aceptar/rechazar solicitudes, eliminar, bloquear) y arranque automático del demonio integrado.
+- **App nativa de PS5 a 60 fps (`PPSA99501`):** interfaz controlada íntegramente con el DualSense, perfiles de amigos (avatares, biografía, PS Plus y trofeos), acciones sociales (añadir, aceptar/rechazar solicitudes, eliminar, bloquear) y arranque automático del demonio integrado.
 - **Voz en grupo en segundo plano (`Opus 48 kHz` por WebRTC):**
   - Captura el micrófono del DualSense o auriculares (`libSceAudioIn`) y mezcla la voz entrante sobre los juegos activos (`libSceAudioOut` mediante `ScePartyDaemon`) — **puedes cerrar PartyLink y abrir cualquier juego sin salir de la llamada**.
   - WebRTC nativo (`ICE` + `DTLS-SRTP` + `Opus 48 kHz` + canal lógico E2E `rtcBridge`) para llamadas estables y de baja latencia.
@@ -95,17 +95,17 @@ Funciona de forma **100 % autónoma en la PS5** (no hace falta PC en tiempo de e
 ### Opción A: Aplicación nativa de PS5 (Recomendada)
 
 1. **Descarga la última versión**
-   Ve a la sección [Releases](https://github.com/PXVLOMUSIC/partylink-ps5/releases) y descarga **`PartyLink-v1.0.0-PPSA99500.zip`**.
+   Ve a la sección [Releases](https://github.com/PXVLOMUSIC/partylink-ps5/releases) y descarga **`PartyLink-v1.0.0-PPSA99501.zip`**.
 
 2. **Descomprime el archivo**
-   Obtendrás una carpeta llamada `PPSA99500` con `eboot.bin`, `sce_sys/` y `assets/partylink.elf`.
+   Obtendrás una carpeta llamada `PPSA99501` con `eboot.bin`, `sce_sys/` y `assets/partylink.elf`.
 
-3. **Copia `PPSA99500` a tu PS5**
-   - **Por FTP (recomendado):** conéctate con FileZilla o WinSCP (puerto habitual `2121`) y sube la carpeta `PPSA99500` completa a:
+3. **Copia `PPSA99501` a tu PS5**
+   - **Por FTP (recomendado):** conéctate con FileZilla o WinSCP (puerto habitual `2121`) y sube la carpeta `PPSA99501` completa a:
      ```text
-     /data/homebrew/PPSA99500
+     /data/homebrew/PPSA99501
      ```
-   - **Por USB:** copia `PPSA99500` a un pendrive y pásala a `/data/homebrew/PPSA99500` con el gestor de archivos de Itemzflow o PS5-Xplorer.
+   - **Por USB:** copia `PPSA99501` a un pendrive y pásala a `/data/homebrew/PPSA99501` con el gestor de archivos de Itemzflow o PS5-Xplorer.
 
 4. **Abre PartyLink**
    - Abre **Itemzflow** (o **Homebrew Launcher**) y lanza **PartyLink**.

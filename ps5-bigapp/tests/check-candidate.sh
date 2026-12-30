@@ -23,11 +23,11 @@ for old in build/rc1/eboot.elf build/rc2-validated.elf; do
     fi
 done
 for item in assets/fonts/font_reg.ttf assets/fonts/font_bold.ttf assets/images/banner.jpg sce_sys/icon0.png; do
-    cmp "$item" "dist/PPSA99500/$item"
+    cmp "$item" "dist/PPSA99501/$item"
 done
-test -s dist/PPSA99500/eboot.bin
-test -s dist/PPSA99500/sce_module/libc.prx
-python3 tests/check_package.py dist/PPSA99500
+test -s dist/PPSA99501/eboot.bin
+test -s dist/PPSA99501/sce_module/libc.prx
+python3 tests/check_package.py dist/PPSA99501
 llvm-nm-18 build/llvm-pie.elf | awk '$3 == "ff_aac_decoder" { found=1 } END { if (!found) print "Missing AAC decoder" > "/dev/stderr"; exit !found }'
 bash tests/check-entry.sh
 bash tests/build-mobile-host.sh
@@ -54,4 +54,4 @@ build/test-ambient-mix
 bash tests/check-recovery.sh
 bash tests/check-target.sh
 bash tests/check-minimal.sh
-sha256sum build/eboot.elf dist/PPSA99500/eboot.bin
+sha256sum build/eboot.elf dist/PPSA99501/eboot.bin

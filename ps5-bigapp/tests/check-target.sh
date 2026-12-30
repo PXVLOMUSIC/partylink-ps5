@@ -14,9 +14,9 @@ SWITCH_USER=1 timeout 10 build/target-boot
 NO_ART=1 NO_CACHE=1 timeout 10 build/target-boot
 
 # Exercise the packaged assets, independently of the source tree fixtures.
-if [ -d dist/PPSA99500 ]; then
+if [ -d dist/PPSA99501 ]; then
     (
-        cd dist/PPSA99500
+        cd dist/PPSA99501
         if [ -f assets/images/avatars.dat ]; then
             STAGED_APP=1 timeout 10 ../../build/target-boot
         else
