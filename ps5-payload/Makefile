@@ -20,16 +20,24 @@ CAVE_ELF  := $(BUILD_DIR)/audio_cave.elf
 CAVE_BIN  := $(BUILD_DIR)/audio_cave.bin
 CAVE_HDR  := $(BUILD_DIR)/audio_cave_bin.h
 
-SRCS := src/main.c src/log/net_log.c src/sys/ps5_pt.c src/sys/psn_config.c src/audio/ps5_audio_remote.c src/net/psn_http.c src/net/psn_srtp.c src/net/psn_webrtc.c src/net/psn_ws.c src/net/psn_share.c src/psn/psn_api.c src/web/psn_web.c
+SRCS := src/main.c src/log/net_log.c src/sys/ps5_pt.c src/sys/psn_config.c src/audio/ps5_audio_remote.c src/audio/psn_voice_fx.c src/net/psn_http.c src/net/psn_srtp.c src/net/psn_webrtc.c src/net/psn_ws.c src/net/psn_share.c src/psn/psn_api.c src/web/psn_ota.c src/web/psn_web.c
 OBJS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SRCS))
 
 CFLAGS := -std=gnu11 -Wall -Wextra -Werror -O2 -Iinclude -I$(BUILD_DIR) -Ithird_party/opus/include -Ithird_party/mbedtls/include
+RN_DIR := third_party/rnnoise
+RN_UNITS := denoise rnn rnn_data pitch celt_lpc kiss_fft
+OBJS += $(addprefix $(BUILD_DIR)/rnnoise/,$(addsuffix .o,$(RN_UNITS)))
+CFLAGS += -I$(RN_DIR)
 CAVE_CFLAGS := -std=gnu11 -O2 -fPIC -fno-plt -fno-stack-protector -ffreestanding -fno-jump-tables -fno-builtin -Wall -Wextra -Werror -Iinclude
 LIBS   := -lSceAudioOut -lSceUserService -lkernel_web -lpthread
 
 .PHONY: all party_probe opus_test https_test clean deploy
 
 all: $(ELF)
+
+$(BUILD_DIR)/rnnoise/%.o: $(RN_DIR)/%.c $(wildcard $(RN_DIR)/*.h)
+	@mkdir -p $(dir $@)
+	$(CC) -std=gnu11 -O3 -fno-math-errno -fno-builtin-sin -fno-builtin-cos -I$(RN_DIR) -c -o $@ $<
 
 party_probe: $(PARTY_PROBE_ELF)
 

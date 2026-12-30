@@ -1,4 +1,5 @@
 #include "psn_webrtc.h"
+#include "psn_voice_fx.h"
 #include "audio_cave_abi.h"
 #include "net_log.h"
 #include "ps5_audio.h"
@@ -958,7 +959,7 @@ static void *webrtc_thread(void *arg) {
         pthread_mutex_unlock(&g_rtc_lock);
         if (!g_rtc_stop) atomic_store(&g_rtc_need_reconnect, 1);
         RTC_EVENT("rtc_state", WEBRTC_STATE_ERROR);
-        ps5_audio_set_mode(AUDIO_MODE_IDLE);
+        psn_voice_fx_voice_route(AUDIO_MODE_IDLE);
         return NULL;
     }
 
@@ -1058,7 +1059,7 @@ dtls_fail:
         pthread_mutex_unlock(&g_rtc_lock);
         if (!g_rtc_stop) atomic_store(&g_rtc_need_reconnect, 1);
         RTC_EVENT("rtc_state", WEBRTC_STATE_ERROR);
-        ps5_audio_set_mode(AUDIO_MODE_IDLE);
+        psn_voice_fx_voice_route(AUDIO_MODE_IDLE);
         return NULL;
     }
 
@@ -1125,6 +1126,9 @@ dtls_fail:
     const uint64_t tx_step_ms = (enc_rate == 16000) ? 40u : 20u;
     int16_t mic_acc[1920];
     size_t mic_acc_len = 0;
+    int16_t sb_q[8192];
+    uint32_t sb_q_r = 0, sb_q_w = 0;
+    uint64_t last_rx_spk_ms = 0;
     int32_t max_tx_peak = 0;
     uint8_t last_audio_lvl = 127u;
     int last_elen = 0;
@@ -1233,6 +1237,15 @@ dtls_fail:
                                         pthread_mutex_unlock(&g_rtc_lock);
                                     }
                                     if (!pmute) {
+                                        uint32_t sb_avail = sb_q_w - sb_q_r;
+                                        if (sb_avail > 0u) {
+                                            size_t mn = ((size_t)dec_n < (size_t)sb_avail) ? (size_t)dec_n : (size_t)sb_avail;
+                                            for (size_t si = 0; si < mn; ++si) {
+                                                pcm48[si] = clamp_i16((int32_t)pcm48[si] + (int32_t)sb_q[(sb_q_r + (uint32_t)si) & 8191u]);
+                                            }
+                                            sb_q_r += (uint32_t)mn;
+                                        }
+                                        last_rx_spk_ms = now_ms();
                                         (void)ps5_audio_write_spk(pcm48, (size_t)dec_n);
                                     }
                                 } else {
@@ -1279,6 +1292,38 @@ dtls_fail:
                 int mg = g_mic_gain_pct;
                 for (size_t i = 0; i < mic_need; ++i) {
                     if (mg != 100) mic_acc[i] = clamp_i16(((int32_t)mic_acc[i] * mg) / 100);
+                }
+                /* Real-time Voice Changer DSP + Soundboard TX mix */
+                psn_voice_fx_process_mic(mic_acc, mic_need);
+                {
+                    int16_t sb_tmp[1920];
+                    int want_mon = 0;
+                    size_t safe_need = (mic_need <= 1920u) ? mic_need : 1920u;
+                    int preview=psn_voice_fx_get_preview();
+                    int16_t monitor[1920];
+                    if (preview) memcpy(monitor,mic_acc,safe_need*sizeof(*monitor));
+                    int sound=psn_soundboard_mix(mic_acc,sb_tmp,safe_need,&want_mon) && want_mon;
+                    if (preview || sound) {
+                        uint32_t used = sb_q_w - sb_q_r;
+                        if (used > 4800u) sb_q_r = sb_q_w - 1920u; /* keep <100ms latency */
+                        for (size_t si = 0; si < safe_need; ++si) {
+                            sb_q[sb_q_w & 8191u] = clamp_i16((preview ? monitor[si] : 0) +
+                                                              (sound ? sb_tmp[si] : 0));
+                            sb_q_w++;
+                        }
+                    }
+                    /* If no remote RX drained sb_q recently (peer silent / DTX), flush smoothly to speaker */
+                    uint32_t q_used = sb_q_w - sb_q_r;
+                    if (q_used >= 960u && (last_rx_spk_ms == 0u || (tnow - last_rx_spk_ms) >= 30u)) {
+                        size_t drain = (q_used > 1920u) ? 1920u : (size_t)q_used;
+                        for (size_t si = 0; si < drain; ++si) {
+                            sb_tmp[si] = sb_q[(sb_q_r + (uint32_t)si) & 8191u];
+                        }
+                        sb_q_r += (uint32_t)drain;
+                        (void)ps5_audio_write_spk(sb_tmp, drain);
+                    }
+                }
+                for (size_t i = 0; i < mic_need; ++i) {
                     int32_t av = (mic_acc[i] < 0) ? -mic_acc[i] : mic_acc[i];
                     if (av > max_tx_peak) max_tx_peak = av;
                 }
@@ -2720,6 +2765,7 @@ void psn_webrtc_set_mic_gain(int pct) {
     if (pct < 0) pct = 0;
     if (pct > 200) pct = 200;
     g_mic_gain_pct = pct;
+    psn_voice_fx_set_gain(pct);
 }
 
 void psn_webrtc_set_peer_audio(uint32_t ssrc, int vol_pct, int muted) {

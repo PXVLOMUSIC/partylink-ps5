@@ -8,7 +8,7 @@
 
 typedef struct {
     int status_code;
-    char location[1024];
+    char location[1536];
     char *body;
     size_t body_len;
     char error[192];

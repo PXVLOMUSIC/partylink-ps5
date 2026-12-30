@@ -14,8 +14,10 @@
 #ifndef PLNK_EMBEDDED
 #include "psn_icon_png.h"
 #endif
+#include "psn_ota.h"
 #include "psn_share.h"
 #include "psn_webrtc.h"
+#include "psn_voice_fx.h"
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -28,7 +30,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
+#include <fcntl.h>
 #include <unistd.h>
 
 static pthread_t g_web_tid;
@@ -87,7 +91,466 @@ static pthread_mutex_t g_notif_lock = PTHREAD_MUTEX_INITIALIZER;
 static ui_notif_item_t g_ui_notifs[8];
 static uint32_t g_ui_notif_seq = 0;
 static uint64_t g_ui_fg_ms = 0;
+static uint64_t g_ui_app_seen_ms = 0;
 static int g_notifs_enabled = 1;
+
+#define PARTYLINK_VERSION "v1.1.0"
+static pthread_mutex_t g_upd_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_upd_checking = 0;
+static int g_upd_last_check_ok = 1;
+static int g_upd_checked = 0;
+static int g_upd_avail = 0;
+static char g_upd_latest[64] = PARTYLINK_VERSION;
+static char g_upd_url[256] = "https://github.com/PXVLOMUSIC/partylink-ps5/releases/latest";
+static char g_upd_eboot_url[PSN_OTA_URL_CAP] = "";
+static char g_upd_elf_url[PSN_OTA_URL_CAP] = "";
+static char g_upd_notes[PSN_OTA_NOTES_CAP] = "";
+static char g_upd_eboot_sha[65] = "";
+static char g_upd_elf_sha[65] = "";
+static int g_upd_has_checksums = 0;
+/* OTA install state: 0=idle, 1=downloading, 2=ready_to_close, 3=applying, -1=error */
+static int g_upd_phase = 0;
+static char g_upd_err[128] = "";
+static int g_upd_has_eboot = 0;
+static int g_upd_has_elf = 0;
+
+static int upd_can_ota_locked(void) {
+#ifdef PLNK_EMBEDDED
+    return 0;
+#else
+    return g_upd_avail && g_upd_has_checksums &&
+           g_upd_eboot_url[0] != '\0' && g_upd_elf_url[0] != '\0';
+#endif
+}
+
+static void json_escape_str(const char *src, char *dst, size_t cap) {
+    size_t j = 0;
+    if (!dst || cap == 0) return;
+    for (size_t i = 0; src && src[i]; ++i) {
+        unsigned char c = (unsigned char)src[i];
+        char tmp[8];
+        size_t n = 0;
+        if (c == '"' || c == '\\') { tmp[0] = '\\'; tmp[1] = (char)c; n = 2; }
+        else if (c == '\n') { tmp[0] = '\\'; tmp[1] = 'n'; n = 2; }
+        else if (c == '\r') { tmp[0] = '\\'; tmp[1] = 'r'; n = 2; }
+        else if (c == '\t') { tmp[0] = '\\'; tmp[1] = 't'; n = 2; }
+        else if (c < 0x20u) {
+            snprintf(tmp, sizeof(tmp), "\\u%04x", (unsigned)c);
+            n = 6;
+        } else { tmp[0] = (char)c; n = 1; }
+        if (j + n + 1 >= cap) break;
+        memcpy(dst + j, tmp, n);
+        j += n;
+    }
+    dst[j] = '\0';
+}
+
+static int ota_fetch_text(const char *url, char *out, size_t cap, size_t *out_len) {
+    if (!url || !out || cap < 2 || !out_len) return -1;
+    char cur_url[2048];
+    if (snprintf(cur_url, sizeof(cur_url), "%s", url) >= (int)sizeof(cur_url)) return -1;
+    psn_http_response_t resp;
+    memset(&resp, 0, sizeof(resp));
+    int ok = 0;
+    for (int hop = 0; hop < 5; ++hop) {
+        memset(&resp, 0, sizeof(resp));
+        int rc = psn_http_request("GET", cur_url,
+            "User-Agent: PartyLink-PS5/1.1.0\r\nAccept: text/plain, */*\r\n",
+            NULL, 0, &resp);
+        if (rc != 0) { psn_http_free_response(&resp); return -1; }
+        if ((resp.status_code == 301 || resp.status_code == 302 ||
+             resp.status_code == 303 || resp.status_code == 307 ||
+             resp.status_code == 308) && resp.location[0]) {
+            if (strncmp(resp.location, "https://", 8) != 0 ||
+                strlen(resp.location) >= sizeof(cur_url)) {
+                psn_http_free_response(&resp);
+                return -1;
+            }
+            snprintf(cur_url, sizeof(cur_url), "%s", resp.location);
+            psn_http_free_response(&resp);
+            continue;
+        }
+        if (resp.status_code == 200 && resp.body && resp.body_len > 0) ok = 1;
+        break;
+    }
+    if (!ok || resp.body_len >= cap) {
+        psn_http_free_response(&resp);
+        return -1;
+    }
+    memcpy(out, resp.body, resp.body_len);
+    out[resp.body_len] = '\0';
+    *out_len = resp.body_len;
+    psn_http_free_response(&resp);
+    return 0;
+}
+
+#ifndef PLNK_EMBEDDED
+#define OTA_UPDATE_DIR     "/data/partylink/update"
+#define OTA_EBOOT_NEW      OTA_UPDATE_DIR "/eboot.bin.new"
+#define OTA_ELF_NEW        OTA_UPDATE_DIR "/partylink.elf.new"
+#define OTA_MIN_ARTIFACT   (100u * 1024u)
+
+typedef struct {
+    const char *root;
+    char eboot_sha[65];
+    char elf_sha[65];
+} ota_apply_job_t;
+
+static void ota_set_error(const char *msg) {
+    pthread_mutex_lock(&g_upd_lock);
+    g_upd_phase = -1;
+    g_upd_has_eboot = 0;
+    g_upd_has_elf = 0;
+    snprintf(g_upd_err, sizeof(g_upd_err), "%s", msg ? msg : "Error de actualización.");
+    pthread_mutex_unlock(&g_upd_lock);
+}
+#endif /* !PLNK_EMBEDDED */
+
+static void ota_run_check_sync(void) {
+    int ok_fetch = 1;
+    psn_http_response_t resp;
+    memset(&resp, 0, sizeof(resp));
+    int hrc = psn_http_request("GET",
+        "https://api.github.com/repos/PXVLOMUSIC/partylink-ps5/releases/latest",
+        "User-Agent: PartyLink-PS5/1.1.0\r\nAccept: application/vnd.github+json\r\n",
+        NULL, 0, &resp);
+    if (hrc == 0 && resp.status_code == 200 && resp.body && resp.body_len > 0) {
+        psn_ota_release_t *rel = (psn_ota_release_t *)calloc(1, sizeof(*rel));
+        if (rel && psn_ota_parse_release_json(resp.body, resp.body_len, rel) == 0) {
+            int avail = psn_ota_version_newer(rel->tag, PARTYLINK_VERSION);
+            char eboot_sha[65] = "", elf_sha[65] = "";
+            int have_eboot_sha = 0, have_elf_sha = 0;
+
+            if (avail && rel->has_eboot && rel->has_elf) {
+                char sums_eboot[65] = "", sums_elf[65] = "";
+                int sums_eboot_ok = 0, sums_elf_ok = 0;
+                if (rel->has_sums) {
+                    size_t sums_cap = 32768u;
+                    char *sums = (char *)malloc(sums_cap + 1u);
+                    size_t sums_len = 0;
+                    if (sums && ota_fetch_text(rel->sums_url, sums, sums_cap, &sums_len) == 0) {
+                        sums_eboot_ok = psn_ota_parse_sums(sums, sums_len, "eboot.bin", sums_eboot);
+                        sums_elf_ok = psn_ota_parse_sums(sums, sums_len, "partylink.elf", sums_elf);
+                    }
+                    free(sums);
+                }
+                if (sums_eboot_ok) {
+                    snprintf(eboot_sha, sizeof(eboot_sha), "%s", sums_eboot);
+                    have_eboot_sha = 1;
+                } else if (rel->has_eboot_api_sha) {
+                    snprintf(eboot_sha, sizeof(eboot_sha), "%s", rel->eboot_api_sha);
+                    have_eboot_sha = 1;
+                }
+                if (sums_elf_ok) {
+                    snprintf(elf_sha, sizeof(elf_sha), "%s", sums_elf);
+                    have_elf_sha = 1;
+                } else if (rel->has_elf_api_sha) {
+                    snprintf(elf_sha, sizeof(elf_sha), "%s", rel->elf_api_sha);
+                    have_elf_sha = 1;
+                }
+                if (sums_eboot_ok && rel->has_eboot_api_sha &&
+                    !psn_ota_hex_equal(sums_eboot, rel->eboot_api_sha)) {
+                    have_eboot_sha = 0;
+                }
+                if (sums_elf_ok && rel->has_elf_api_sha &&
+                    !psn_ota_hex_equal(sums_elf, rel->elf_api_sha)) {
+                    have_elf_sha = 0;
+                }
+            }
+            int checksums_ok = have_eboot_sha && have_elf_sha &&
+                               psn_ota_hex_valid(eboot_sha) && psn_ota_hex_valid(elf_sha);
+
+            pthread_mutex_lock(&g_upd_lock);
+            int can_ota = upd_can_ota_locked();
+            if (g_upd_phase == 0 || g_upd_phase == -1) {
+                snprintf(g_upd_latest, sizeof(g_upd_latest), "%s", rel->tag);
+                if (rel->html_url[0]) snprintf(g_upd_url, sizeof(g_upd_url), "%s", rel->html_url);
+                snprintf(g_upd_eboot_url, sizeof(g_upd_eboot_url), "%s", rel->has_eboot ? rel->eboot_url : "");
+                snprintf(g_upd_elf_url, sizeof(g_upd_elf_url), "%s", rel->has_elf ? rel->elf_url : "");
+                snprintf(g_upd_notes, sizeof(g_upd_notes), "%s", rel->notes);
+                snprintf(g_upd_eboot_sha, sizeof(g_upd_eboot_sha), "%s", checksums_ok ? eboot_sha : "");
+                snprintf(g_upd_elf_sha, sizeof(g_upd_elf_sha), "%s", checksums_ok ? elf_sha : "");
+                g_upd_has_checksums = checksums_ok;
+                g_upd_has_eboot = 0;
+                g_upd_has_elf = 0;
+                g_upd_avail = avail;
+                g_upd_phase = 0;
+                g_upd_err[0] = '\0';
+                g_upd_checked = 1;
+                can_ota = upd_can_ota_locked();
+            }
+            pthread_mutex_unlock(&g_upd_lock);
+            net_log_printf("[update] GitHub latest=%s current=%s avail=%d assets(eb=%d elf=%d sums=%d) checksums=%d can_ota=%d notes_trunc=%d",
+                           rel->tag, PARTYLINK_VERSION, avail, rel->has_eboot, rel->has_elf,
+                           rel->has_sums, checksums_ok, can_ota, rel->notes_truncated);
+        } else {
+            ok_fetch = 0;
+            net_log_printf("[update] GitHub release JSON invalido");
+        }
+        free(rel);
+    } else {
+        ok_fetch = 0;
+        net_log_printf("[update] GitHub check failed rc=%d http=%d err=%s",
+                       hrc, resp.status_code, resp.error);
+    }
+    psn_http_free_response(&resp);
+    pthread_mutex_lock(&g_upd_lock);
+    g_upd_last_check_ok = ok_fetch;
+    g_upd_checking = 0;
+    pthread_mutex_unlock(&g_upd_lock);
+}
+
+#ifndef PLNK_EMBEDDED
+static void *ota_check_thread(void *arg) {
+    (void)arg;
+    ota_run_check_sync();
+    return NULL;
+}
+
+static int http_download_verified(const char *url, const char *dst_path,
+                                  const char *expected_sha, int require_elf) {
+    char cur_url[2048];
+    if (!url || !dst_path || !expected_sha || strlen(url) >= sizeof(cur_url)) return -1;
+    snprintf(cur_url, sizeof(cur_url), "%s", url);
+    psn_http_response_t resp;
+    memset(&resp, 0, sizeof(resp));
+    int ok = 0;
+    for (int hop = 0; hop < 5; ++hop) {
+        memset(&resp, 0, sizeof(resp));
+        int rc = psn_http_request("GET", cur_url,
+            "User-Agent: PartyLink-PS5/1.1.0\r\nAccept: application/octet-stream\r\n",
+            NULL, 0, &resp);
+        if (rc != 0) {
+            net_log_printf("[update] HTTP fallo hop=%d rc=%d err=%s", hop, rc, resp.error);
+            psn_http_free_response(&resp);
+            return -1;
+        }
+        if ((resp.status_code == 301 || resp.status_code == 302 ||
+             resp.status_code == 303 || resp.status_code == 307 ||
+             resp.status_code == 308) && resp.location[0]) {
+            if (strncmp(resp.location, "https://", 8) != 0 ||
+                strlen(resp.location) >= sizeof(cur_url)) {
+                net_log_printf("[update] Redireccion rechazada (no HTTPS o demasiado larga)");
+                psn_http_free_response(&resp);
+                return -2;
+            }
+            snprintf(cur_url, sizeof(cur_url), "%s", resp.location);
+            psn_http_free_response(&resp);
+            continue;
+        }
+        if (resp.status_code == 200 && resp.body && resp.body_len >= OTA_MIN_ARTIFACT) {
+            ok = 1;
+        } else {
+            net_log_printf("[update] Descarga HTTP inesperada status=%d len=%zu",
+                           resp.status_code, resp.body_len);
+        }
+        break;
+    }
+    if (!ok) {
+        psn_http_free_response(&resp);
+        return -2;
+    }
+
+    char part_path[512];
+    if (snprintf(part_path, sizeof(part_path), "%s.part", dst_path) >= (int)sizeof(part_path)) {
+        psn_http_free_response(&resp);
+        return -4;
+    }
+    (void)unlink(part_path);
+    (void)unlink(dst_path);
+    int fd = open(part_path, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+    if (fd < 0) {
+        psn_http_free_response(&resp);
+        return -4;
+    }
+    size_t off = 0;
+    int write_rc = 0;
+    while (off < resp.body_len) {
+        ssize_t w = write(fd, resp.body + off, resp.body_len - off);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) { write_rc = -5; break; }
+        off += (size_t)w;
+    }
+    if (write_rc == 0 && fsync(fd) != 0) write_rc = -5;
+    if (close(fd) != 0 && write_rc == 0) write_rc = -5;
+    psn_http_free_response(&resp);
+    if (write_rc != 0) {
+        (void)unlink(part_path);
+        return write_rc;
+    }
+
+    int vrc = psn_ota_verify_file(part_path, require_elf, expected_sha, OTA_MIN_ARTIFACT);
+    if (vrc != 0) {
+        net_log_printf("[update] Verificacion fallida para %s (rc=%d)", dst_path, vrc);
+        (void)unlink(part_path);
+        return -3;
+    }
+    if (rename(part_path, dst_path) != 0) {
+        (void)unlink(part_path);
+        return -4;
+    }
+    return 0;
+}
+
+static void *ota_download_thread(void *arg) {
+    (void)arg;
+    char eu[PSN_OTA_URL_CAP], pu[PSN_OTA_URL_CAP], es[65], ps[65];
+    int valid_job = 0;
+    pthread_mutex_lock(&g_upd_lock);
+    snprintf(eu, sizeof(eu), "%s", g_upd_eboot_url);
+    snprintf(pu, sizeof(pu), "%s", g_upd_elf_url);
+    snprintf(es, sizeof(es), "%s", g_upd_eboot_sha);
+    snprintf(ps, sizeof(ps), "%s", g_upd_elf_sha);
+    g_upd_has_eboot = 0;
+    g_upd_has_elf = 0;
+    g_upd_err[0] = '\0';
+    valid_job = eu[0] && pu[0] &&
+                psn_ota_hex_valid(es) && psn_ota_hex_valid(ps);
+    pthread_mutex_unlock(&g_upd_lock);
+
+    (void)mkdir("/data", 0755);
+    (void)mkdir("/data/partylink", 0700);
+    (void)mkdir("/data/partylink/update", 0700);
+    (void)unlink(OTA_EBOOT_NEW);
+    (void)unlink(OTA_ELF_NEW);
+    (void)unlink(OTA_EBOOT_NEW ".part");
+    (void)unlink(OTA_ELF_NEW ".part");
+
+    if (!valid_job) {
+        ota_set_error("Sin paquete OTA verificado.");
+        return NULL;
+    }
+    net_log_printf("[update] Descargando y verificando eboot.bin...");
+    int rc = http_download_verified(eu, OTA_EBOOT_NEW, es, 0);
+    if (rc != 0) {
+        net_log_printf("[update] Error eboot.bin rc=%d", rc);
+        ota_set_error("Error al descargar o verificar eboot.bin.");
+        return NULL;
+    }
+    net_log_printf("[update] Descargando y verificando partylink.elf...");
+    rc = http_download_verified(pu, OTA_ELF_NEW, ps, 1);
+    if (rc != 0) {
+        net_log_printf("[update] Error partylink.elf rc=%d", rc);
+        (void)unlink(OTA_EBOOT_NEW);
+        ota_set_error("Error al descargar o verificar partylink.elf.");
+        return NULL;
+    }
+    pthread_mutex_lock(&g_upd_lock);
+    if (g_upd_phase == 1) {
+        g_upd_has_eboot = 1;
+        g_upd_has_elf = 1;
+        g_upd_phase = 2; /* verified and ready for BigApp clean exit */
+        g_upd_err[0] = '\0';
+    }
+    pthread_mutex_unlock(&g_upd_lock);
+    net_log_printf("[update] Descarga verificada (eboot=1 elf=1). Listo para aplicar.");
+    return NULL;
+}
+
+static int ota_stage_artifact(const char *src, const char *stage, const char *expected_sha,
+                              int require_elf) {
+    char part[512];
+    if (snprintf(part, sizeof(part), "%s.part", stage) >= (int)sizeof(part)) return -1;
+    (void)unlink(part);
+    (void)unlink(stage);
+    if (psn_ota_copy_file(src, part, 0755) != 0) { (void)unlink(part); return -2; }
+    int vrc = psn_ota_verify_file(part, require_elf, expected_sha, OTA_MIN_ARTIFACT);
+    if (vrc != 0) {
+        (void)unlink(part);
+        return -3;
+    }
+    if (rename(part, stage) != 0) {
+        (void)unlink(part);
+        return -4;
+    }
+    return 0;
+}
+
+static void *ota_apply_thread(void *arg) {
+    ota_apply_job_t *job = (ota_apply_job_t *)arg;
+    int failed = 0;
+    char err[128] = "";
+
+    char app[96], service[96], app_stage[112], service_stage[112];
+    snprintf(app,sizeof(app),"%s/eboot.bin",job->root);
+    snprintf(service,sizeof(service),"%s/assets/partylink.elf",job->root);
+    snprintf(app_stage,sizeof(app_stage),"%s.ota_new",app);
+    snprintf(service_stage,sizeof(service_stage),"%s.ota_new",service);
+    net_log_printf("[update] destino %s",job->root);
+    /*
+     * Stage both files beside their final destinations first. This verifies
+     * write permissions and free space before touching the current install.
+     */
+    if (ota_stage_artifact(OTA_EBOOT_NEW, app_stage, job->eboot_sha, 0) != 0) {
+        failed = 1;
+        snprintf(err, sizeof(err), "No se pudo preparar eboot.bin.");
+    } else if (ota_stage_artifact(OTA_ELF_NEW, service_stage, job->elf_sha, 1) != 0) {
+        failed = 1;
+        (void)unlink(app_stage);
+        snprintf(err, sizeof(err), "No se pudo preparar partylink.elf.");
+    }
+
+    if (!failed) {
+        /* Wait until the BigApp stops polling /api/live?fg= (user closed it cleanly via PS button)
+           so Sony NEVER shows "Something went wrong with this game or app". */
+        net_log_printf("[update] Archivos listos; esperando cierre limpio de PartyLink (sin latido 4.5s)...");
+        {
+            struct timeval tv0;
+            gettimeofday(&tv0, NULL);
+            uint64_t t0 = (uint64_t)tv0.tv_sec * 1000ULL + (uint64_t)(tv0.tv_usec / 1000);
+            pthread_mutex_lock(&g_notif_lock);
+            g_ui_app_seen_ms = t0;
+            pthread_mutex_unlock(&g_notif_lock);
+        }
+        int waited_ms = 0;
+        for (;;) {
+            struct timeval tv;
+            gettimeofday(&tv, NULL);
+            uint64_t now_t = (uint64_t)tv.tv_sec * 1000ULL + (uint64_t)(tv.tv_usec / 1000);
+            pthread_mutex_lock(&g_notif_lock);
+            uint64_t last_seen = g_ui_app_seen_ms;
+            pthread_mutex_unlock(&g_notif_lock);
+            if (now_t >= last_seen + 4500ULL) break;
+            if (waited_ms >= 300000) break; /* 5 min safety cap */
+            usleep(200000u);
+            waited_ms += 200;
+        }
+        usleep(500000u);
+        const char *active=psn_ota_active_root();
+        if (!active || strcmp(active,job->root)) {
+            failed=1;
+            snprintf(err,sizeof(err),"La instalación activa ha cambiado.");
+        } else if (psn_ota_swap_files(app_stage, app,
+                               service_stage, service,
+                               err, sizeof(err)) != 0) {
+            failed = 1;
+        }
+    }
+
+    if (failed) {
+        (void)unlink(app_stage);
+        (void)unlink(service_stage);
+
+        (void)unlink(OTA_EBOOT_NEW);
+        (void)unlink(OTA_ELF_NEW);
+        if (!err[0]) snprintf(err, sizeof(err), "Error al instalar la actualización.");
+        net_log_printf("[update] %s", err);
+        ota_set_error(err);
+        (void)ps5_send_tv_notify("PartyLink: Error al instalar actualizacion.");
+        free(job);
+        return NULL;
+    }
+
+    (void)unlink(OTA_EBOOT_NEW);
+    (void)unlink(OTA_ELF_NEW);
+    net_log_printf("[update] Instalacion completada con exito! Notificando y cerrando demonio...");
+    (void)ps5_send_tv_notify("PartyLink actualizado correctamente! Ya puedes abrir la aplicacion.");
+    usleep(500000u);
+    if (g_on_stop) g_on_stop();
+    free(job);
+    return NULL;
+}
+#endif /* !PLNK_EMBEDDED */
 
 static uint64_t web_now_ms(void) {
     struct timeval tv;
@@ -440,6 +903,43 @@ static const char INDEX_HTML[] =
 "<div class='m'>Muestreo<b id='mr'>--</b></div>"
 "<div class='m'>Tramas / Cortes<b id='mf'>0 / 0</b></div>"
 "<div class='m'>Nivel micro<b id='mdb'>-96 dB</b></div>"
+"</div></div>"
+"<div class='card' style='grid-column:1/-1'><h2>Voice Changer &amp; Soundboard <span id='fxtag' class='tag'>Normal</span></h2>"
+"<p class='hint'>Cambia tu voz en directo (48 kHz) o lanza sonidos en el grupo desde el móvil sin salir del juego.</p>"
+"<div id='fxpre' class='row' style='margin-bottom:10px'></div>"
+"<div class='row' style='gap:12px;align-items:center'>"
+"<label style='flex:1;min-width:140px;font-size:.78rem'>Tono (Pitch): <b id='fxpv'>0.0 st</b><input id='fxp' type='range' min='-1200' max='1200' step='50' value='0' oninput='sendFx()'></label>"
+"<label style='flex:1;min-width:140px;font-size:.78rem'>Robot Hz: <b id='fxrhv'>0 Hz</b><input id='fxrh' type='range' min='0' max='200' step='5' value='0' oninput='sendFx()'></label>"
+"<label style='flex:1;min-width:140px;font-size:.78rem'>Robot Mix: <b id='fxrmv'>0%</b><input id='fxrm' type='range' min='0' max='100' step='5' value='0' oninput='sendFx()'></label>"
+"</div>"
+"<div class='row' style='gap:12px;align-items:center;margin-top:6px'>"
+"<label style='flex:1;min-width:140px;font-size:.78rem'>Radio: <b id='fxradv'>0%</b><input id='fxrad' type='range' min='0' max='100' step='5' value='0' oninput='sendFx()'></label>"
+"<label style='flex:1;min-width:140px;font-size:.78rem'>Eco ms: <b id='fxemv'>120 ms</b><input id='fxem' type='range' min='20' max='350' step='10' value='120' oninput='sendFx()'></label>"
+"<label style='flex:1;min-width:140px;font-size:.78rem'>Eco Mix: <b id='fxexv'>0%</b><input id='fxex' type='range' min='0' max='100' step='5' value='0' oninput='sendFx()'></label>"
+"<label style='flex:1;min-width:140px;font-size:.78rem'>Drive: <b id='fxdrv'>0%</b><input id='fxdr' type='range' min='0' max='100' step='5' value='0' oninput='sendFx()'></label>"
+"</div>"
+"<div class='row' style='margin-top:10px'>"
+"<input id='fxname' type='text' placeholder='Nombre para tu perfil propio...' style='max-width:220px'>"
+"<button class='ok sm' onclick='saveFxProf()'>Guardar perfil</button>"
+"<button id='fxprev' class='sm' onclick='toggleFxPrev()'>Escuchar mi voz</button>"
+"<label><input id='fxrn' type='checkbox' onchange='setFxRN(this.checked)'> RNNoise</label>"
+"<label>Puerta de ruido <select id='fxgate' onchange='setFxGate(this.value)'><option value='0'>Desactivada</option>"
+"<option>-54</option><option>-51</option><option>-48</option><option>-45</option><option>-42</option>"
+"<option>-39</option><option>-36</option><option>-33</option><option>-30</option></select> dBFS</label>"
+"</div>"
+"<hr style='border:0;border-top:1px solid rgba(148,163,184,.16);margin:14px 0'>"
+"<div class='row' style='justify-content:space-between;align-items:center;margin-bottom:8px'>"
+"<b style='font-size:.88rem'>Panel de Sonidos (Soundboard)</b>"
+"<div class='row' style='gap:8px;align-items:center'>"
+"<label style='font-size:.75rem'>Vol: <b id='sbvv'>85%</b> <input id='sbv' type='range' min='0' max='200' step='5' value='85' style='width:90px' onchange='saveSbCfg()'></label>"
+"<label style='font-size:.75rem'><input id='sbm' type='checkbox' checked onchange='saveSbCfg()'> Oír yo</label>"
+"<button class='sm err' onclick='stopSb()'>Parar</button>"
+"</div></div>"
+"<div id='sblist' class='row' style='gap:8px;margin-bottom:10px'></div>"
+"<div class='row' style='gap:8px;align-items:center'>"
+"<input id='sbfile' type='file' accept='.wav,audio/wav' style='max-width:240px;font-size:.76rem'>"
+"<button class='sm' onclick='uploadSb()'>Subir .WAV propio</button>"
+"<span id='sbmsg' class='hint' style='margin:0'></span>"
 "</div></div>"
 "<div class='card'><h2>Cuenta PSN <span id='psnbadge' class='tag'>Sin sesión</span></h2>"
 "<p class='hint'>Solo se configura una vez cada ~2 meses. La sesión se renueva sola cada hora sin desconectarte.</p>"
@@ -1070,6 +1570,66 @@ static const char INDEX_HTML[] =
 "if(navigator.getGamepads&&navigator.getGamepads()[0])pollGp();"
 "restartLive();"
 "document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(liveTimer);liveTimer=null;clearTimeout(socialTimer);socialTimer=null;}else{restartLive();scheduleSocial();}});"
+"let _fxPrev=0;"
+"function updFxLbls(){"
+"const p=+$('fxp').value;$('fxpv').textContent=(p/100).toFixed(1)+' st';"
+"$('fxrhv').textContent=$('fxrh').value+' Hz';"
+"$('fxrmv').textContent=$('fxrm').value+'%';"
+"$('fxradv').textContent=$('fxrad').value+'%';"
+"$('fxemv').textContent=$('fxem').value+' ms';"
+"$('fxexv').textContent=$('fxex').value+'%';"
+"$('fxdrv').textContent=$('fxdr').value+'%';"
+"}"
+"async function loadFx(){"
+"try{const d=await api('/api/fx/state');if(!d||!d.current)return;"
+"const c=d.current;$('fxtag').textContent=c.enabled?(c.name||'Activo'):'Normal';"
+"$('fxp').value=c.pitch||0;$('fxrh').value=c.robot_hz||0;$('fxrm').value=c.robot_mix||0;"
+"$('fxrad').value=c.radio||0;$('fxem').value=c.echo_ms||120;$('fxex').value=c.echo_mix||0;$('fxdr').value=c.drive||0;"
+"updFxLbls();"
+"$('fxrn').checked=!!d.rnnoise;"
+"$('fxgate').value=d.gate_db==null?-42:d.gate_db;$('fxprev').textContent=d.preview?'Dejar de escucharme':'Escuchar mi voz';"
+"_fxPrev=d.preview?1:0;$('fxprev').classList.toggle('ok',!!_fxPrev);"
+"$('sbv').value=d.sb_vol!=null?d.sb_vol:85;$('sbvv').textContent=$('sbv').value+'%';"
+"$('sbm').checked=d.sb_monitor!==0;"
+"$('fxpre').innerHTML=(d.presets||[]).map(pr=>{"
+"const act=(c.name&&c.name.toLowerCase()===pr.name.toLowerCase()&&c.enabled===pr.enabled);"
+"const del=pr.custom?\"<span onclick=\\\"event.stopPropagation();delFxProf('\"+esc(pr.name)+\"')\\\" style='margin-left:6px;opacity:.75'>×</span>\":'';"
+"return \"<button class='sm \"+(act?'ok':'')+\"' onclick=\\\"applyFxPre('\"+esc(pr.name)+\"')\\\">\"+esc(pr.name)+del+\"</button>\";"
+"}).join('');"
+"$('sblist').innerHTML=(d.sounds||[]).map(s=>{"
+"const del=s.custom?\"<span onclick=\\\"event.stopPropagation();delSb('\"+esc(s.id)+\"')\\\" style='margin-left:6px;opacity:.75'>×</span>\":'';"
+"return \"<button class='sm' onclick=\\\"playSb('\"+esc(s.id)+\"')\\\">🔊 \"+esc(s.label)+del+\"</button>\";"
+"}).join('')||\"<span class='hint'>Sin sonidos cargados</span>\";"
+"}catch(e){}}"
+"let _fxTmr=null;"
+"function sendFx(){updFxLbls();clearTimeout(_fxTmr);_fxTmr=setTimeout(async()=>{"
+"const p={enabled:1,name:'Personalizado',pitch:+$('fxp').value,robot_hz:+$('fxrh').value,robot_mix:+$('fxrm').value,"
+"radio:+$('fxrad').value,echo_ms:+$('fxem').value,echo_mix:+$('fxex').value,drive:+$('fxdr').value};"
+"if(!p.pitch&&!p.robot_mix&&!p.radio&&!p.echo_mix&&!p.drive){p.enabled=0;p.name='Normal';}"
+"await api('/api/fx/params',{method:'POST',body:JSON.stringify(p)});$('fxtag').textContent=p.name;"
+"},90);}"
+"async function applyFxPre(n){await api('/api/fx/params',{method:'POST',body:JSON.stringify({preset:n})});loadFx();}"
+"async function saveFxProf(){const n=($('fxname').value||'').trim();if(!n)return;"
+"const p={name:n,enabled:1,pitch:+$('fxp').value,robot_hz:+$('fxrh').value,robot_mix:+$('fxrm').value,"
+"radio:+$('fxrad').value,echo_ms:+$('fxem').value,echo_mix:+$('fxex').value,drive:+$('fxdr').value};"
+"await api('/api/fx/profile/save',{method:'POST',body:JSON.stringify(p)});$('fxname').value='';loadFx();}"
+"async function delFxProf(n){await api('/api/fx/profile/delete',{method:'POST',body:JSON.stringify({name:n})});loadFx();}"
+"async function setFxRN(v){try{await api('/api/fx/params',{method:'POST',body:JSON.stringify({rnnoise:v?1:0})});}finally{loadFx();}}"
+"async function setFxGate(v){await api('/api/fx/params',{method:'POST',body:JSON.stringify({gate_db:Number(v)})});loadFx();}"
+"async function toggleFxPrev(){_fxPrev=_fxPrev?0:1;"
+"await api('/api/fx/params',{method:'POST',body:JSON.stringify({preview:_fxPrev})});loadFx();}"
+"async function playSb(id){await api('/api/fx/sound/play',{method:'POST',body:JSON.stringify({id})});}"
+"async function stopSb(){await api('/api/fx/sound/stop',{method:'POST',body:'{}'});}"
+"async function saveSbCfg(){$('sbvv').textContent=$('sbv').value+'%';"
+"await api('/api/fx/params',{method:'POST',body:JSON.stringify({sb_vol:+$('sbv').value,sb_monitor:$('sbm').checked?1:0})});}"
+"async function delSb(id){await api('/api/fx/sound/delete',{method:'POST',body:JSON.stringify({id})});loadFx();}"
+"async function uploadSb(){const f=$('sbfile').files&&$('sbfile').files[0];if(!f){$('sbmsg').textContent='Elige un .wav';return;}"
+"$('sbmsg').textContent='Subiendo...';try{const buf=await f.arrayBuffer();"
+"const nm=f.name.replace(/\\.wav$/i,'');"
+"const r=await fetch('/api/fx/sound/upload?name='+encodeURIComponent(nm),{method:'POST',body:buf});"
+"const j=await r.json();$('sbmsg').textContent=j.ok?'Sonido añadido':'Error: '+(j.error||'WAV inválido');"
+"$('sbfile').value='';loadFx();}catch(e){$('sbmsg').textContent='Error de red';}}"
+"setTimeout(loadFx,600);"
 "</script></body></html>";
 
 #endif
@@ -1286,6 +1846,7 @@ static void handle_client(int cfd) {
     size_t total = 0;
     char *hdr_end = NULL;
     int content_len = 0;
+    int raw_content_len = 0;
 
     while (total < sizeof(req) - 1) {
         ssize_t r = recv(cfd, req + total, sizeof(req) - 1 - total, 0);
@@ -1298,7 +1859,8 @@ static void handle_client(int cfd) {
                 const char *cl = strstr(req, "Content-Length:");
                 if (!cl) cl = strstr(req, "content-length:");
                 if (cl && cl < hdr_end) {
-                    content_len = atoi(cl + 15);
+                    raw_content_len = atoi(cl + 15);
+                    content_len = raw_content_len;
                     if (content_len < 0) content_len = 0;
                     if (content_len > 6144) content_len = 6144;
                 }
@@ -1379,10 +1941,12 @@ static void handle_client(int cfd) {
         if (strstr(path, "fg=1") != NULL) {
             pthread_mutex_lock(&g_notif_lock);
             g_ui_fg_ms = web_now_ms();
+            g_ui_app_seen_ms = g_ui_fg_ms;
             pthread_mutex_unlock(&g_notif_lock);
         } else if (strstr(path, "fg=0") != NULL) {
             pthread_mutex_lock(&g_notif_lock);
             g_ui_fg_ms = 0;
+            g_ui_app_seen_ms = web_now_ms();
             pthread_mutex_unlock(&g_notif_lock);
         }
         psn_share_stats_t sh;
@@ -1397,7 +1961,7 @@ static void handle_client(int cfd) {
         char json[6144];
         size_t pos = 0;
         pos += (size_t)snprintf(json + pos, sizeof(json) - pos,
-                                "{\"audio\":{\"mode\":%d,\"out_port_type\":%d,\"volume_pct\":%d,\"muted\":%d,\"deafened\":%d,"
+                                "{\"audio\":{\"mode\":%d,\"fx_preview\":%d,\"rnnoise\":%d,\"gate_db\":%d,\"out_port_type\":%d,\"volume_pct\":%d,\"muted\":%d,\"deafened\":%d,"
                                 "\"in_rate\":%u,\"frames_ok\":%llu,\"underruns\":%llu,"
                                 "\"mic_peak\":%d,\"mic_rms_db\":%.1f,\"hw_muted\":%d,\"bands\":[%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u]},"
                                 "\"psn\":{\"logged_in\":%d,\"has_refresh\":%d,\"online_id\":\"%s\",\"account_id\":\"%s\","
@@ -1408,7 +1972,7 @@ static void handle_client(int cfd) {
                                 "\"rx_udp\":%llu,\"rx_stun\":%llu,\"rx_rtcp\":%llu,\"rx_srtp_err\":%llu,\"rx_opus_err\":%llu,"
                                 "\"last_rx_b0\":%u,\"last_rx_pt\":%u,\"last_rx_len\":%u,"
                                 "\"remote\":\"%s:%u\",\"last_error\":\"%s\",\"peers\":[",
-                                st.mode, st.out_port_type, st.volume_pct, st.muted, st.deafened,
+                                st.mode, psn_voice_fx_get_preview(), psn_voice_fx_get_rnnoise(), psn_voice_fx_get_gate(), st.out_port_type, st.volume_pct, st.muted, st.deafened,
                                 st.in_rate, (unsigned long long)st.out_frames, (unsigned long long)st.underruns,
                                 st.mic_peak, (double)st.mic_rms_db, st.hw_muted,
                                 bands[0], bands[1], bands[2], bands[3], bands[4], bands[5], bands[6], bands[7],
@@ -2121,7 +2685,7 @@ static void handle_client(int cfd) {
     } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/audio") == 0) {
         int val = 0;
         int new_mode = -1, new_vol = -1, new_mute = -1, new_deaf = -1;
-        if (find_json_int_val(body, "mode", &val)) { ps5_audio_set_mode(val); new_mode = val; }
+        if (find_json_int_val(body, "mode", &val)) { psn_voice_fx_set_preview(0); ps5_audio_set_mode(val); new_mode = val; }
         if (find_json_int_val(body, "out_port_type", &val)) { ps5_audio_set_out_port(val); }
         if (find_json_int_val(body, "volume_pct", &val) || find_json_int_val(body, "volume", &val)) {
             ps5_audio_set_volume(val); new_vol = val;
@@ -2165,6 +2729,374 @@ static void handle_client(int cfd) {
         int n = snprintf(json, sizeof(json), "{\"ok\":true,\"npsso_set\":%d}",
                          cfg.npsso[0] != '\0' ? 1 : 0);
         send_response(cfd, "200 OK", "application/json", json, (size_t)n);
+    } else if (strcmp(method, "GET") == 0 && strcmp(path, "/api/fx/state") == 0) {
+        char *fbuf = (char *)malloc(16384u);
+        if (fbuf) {
+            int fn = psn_voice_fx_state_json(fbuf, 16384u);
+            if (fn > 0) send_response(cfd, "200 OK", "application/json", fbuf, (size_t)fn);
+            else send_response(cfd, "500 Internal Server Error", "application/json", "{\"ok\":false}", 12);
+            free(fbuf);
+        } else {
+            send_response(cfd, "500 Internal Server Error", "application/json", "{\"ok\":false}", 12);
+        }
+    } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/fx/params") == 0) {
+        char preset[48] = "";
+        if (find_json_str_val(body, "preset", preset, sizeof(preset)) && preset[0]) {
+            (void)psn_voice_fx_apply_preset_by_name(preset);
+        } else {
+            psn_voice_fx_params_t p;
+            psn_voice_fx_get_params(&p);
+            int v = 0, changed = 0;
+            char nm[32] = "";
+            if (find_json_str_val(body, "name", nm, sizeof(nm)) && nm[0]) { snprintf(p.name, sizeof(p.name), "%s", nm); changed = 1; }
+            if (find_json_int_val(body, "enabled", &v))   { p.enabled = v; changed = 1; }
+            if (find_json_int_val(body, "pitch", &v))     { p.pitch_cents = v; changed = 1; }
+            if (find_json_int_val(body, "robot_hz", &v))  { p.robot_hz = v; changed = 1; }
+            if (find_json_int_val(body, "robot_mix", &v)) { p.robot_mix = v; changed = 1; }
+            if (find_json_int_val(body, "radio", &v))     { p.radio_mix = v; changed = 1; }
+            if (find_json_int_val(body, "echo_ms", &v))   { p.echo_ms = v; changed = 1; }
+            if (find_json_int_val(body, "echo_mix", &v))  { p.echo_mix = v; changed = 1; }
+            if (find_json_int_val(body, "drive", &v))     { p.drive_pct = v; changed = 1; }
+            if (find_json_int_val(body, "reverb", &v))    { p.reverb_mix = v; changed = 1; }
+            if (changed) psn_voice_fx_set_params(&p);
+        }
+        int rn=0;
+        if (find_json_int_val(body,"rnnoise",&rn)) psn_voice_fx_set_rnnoise(rn);
+        int gate_db=0;
+        if (find_json_int_val(body,"gate_db",&gate_db)) psn_voice_fx_set_gate(gate_db);
+        int pv = 0;
+        if (find_json_int_val(body, "preview", &pv)) psn_voice_fx_set_preview(pv);
+        int sbv = -1, sbm = -1;
+        int cur_v = 85, cur_m = 1;
+        psn_soundboard_get_config(&cur_v, &cur_m);
+        int sv_chg = 0;
+        if (find_json_int_val(body, "sb_vol", &sbv))     { cur_v = sbv; sv_chg = 1; }
+        if (find_json_int_val(body, "sb_monitor", &sbm)) { cur_m = sbm; sv_chg = 1; }
+        if (sv_chg) psn_soundboard_set_config(cur_v, cur_m);
+        static const char okj[] = "{\"ok\":true}";
+        send_response(cfd, "200 OK", "application/json", okj, sizeof(okj) - 1);
+    } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/fx/profile/save") == 0) {
+        psn_voice_fx_params_t p;
+        psn_voice_fx_get_params(&p);
+        char nm[32] = "";
+        int v = 0;
+        (void)find_json_str_val(body, "name", nm, sizeof(nm));
+        if (find_json_int_val(body, "enabled", &v))   p.enabled = v;
+        if (find_json_int_val(body, "pitch", &v))     p.pitch_cents = v;
+        if (find_json_int_val(body, "robot_hz", &v))  p.robot_hz = v;
+        if (find_json_int_val(body, "robot_mix", &v)) p.robot_mix = v;
+        if (find_json_int_val(body, "radio", &v))     p.radio_mix = v;
+        if (find_json_int_val(body, "echo_ms", &v))   p.echo_ms = v;
+        if (find_json_int_val(body, "echo_mix", &v))  p.echo_mix = v;
+        if (find_json_int_val(body, "drive", &v))     p.drive_pct = v;
+        if (find_json_int_val(body, "reverb", &v))    p.reverb_mix = v;
+        if (nm[0] && psn_voice_fx_save_custom_profile(nm, &p) == 0) {
+            static const char okj[] = "{\"ok\":true}";
+            send_response(cfd, "200 OK", "application/json", okj, sizeof(okj) - 1);
+        } else {
+            static const char ej[] = "{\"ok\":false,\"error\":\"nombre invalido o limite alcanzado\"}";
+            send_response(cfd, "400 Bad Request", "application/json", ej, sizeof(ej) - 1);
+        }
+    } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/fx/profile/delete") == 0) {
+        char nm[32] = "";
+        (void)find_json_str_val(body, "name", nm, sizeof(nm));
+        if (nm[0] && psn_voice_fx_delete_custom_profile(nm) == 0) {
+            static const char okj[] = "{\"ok\":true}";
+            send_response(cfd, "200 OK", "application/json", okj, sizeof(okj) - 1);
+        } else {
+            static const char ej[] = "{\"ok\":false}";
+            send_response(cfd, "404 Not Found", "application/json", ej, sizeof(ej) - 1);
+        }
+    } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/fx/sound/play") == 0) {
+        char sid[48] = "";
+        (void)find_json_str_val(body, "id", sid, sizeof(sid));
+        if (sid[0] && psn_soundboard_play(sid) == 0) {
+            static const char okj[] = "{\"ok\":true}";
+            send_response(cfd, "200 OK", "application/json", okj, sizeof(okj) - 1);
+        } else {
+            static const char ej[] = "{\"ok\":false,\"error\":\"sonido no encontrado\"}";
+            send_response(cfd, "404 Not Found", "application/json", ej, sizeof(ej) - 1);
+        }
+    } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/fx/sound/stop") == 0) {
+        psn_soundboard_stop();
+        static const char okj[] = "{\"ok\":true}";
+        send_response(cfd, "200 OK", "application/json", okj, sizeof(okj) - 1);
+    } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/fx/sound/delete") == 0) {
+        char sid[48] = "";
+        (void)find_json_str_val(body, "id", sid, sizeof(sid));
+        if (sid[0] && psn_soundboard_delete_custom_wav(sid) == 0) {
+            static const char okj[] = "{\"ok\":true}";
+            send_response(cfd, "200 OK", "application/json", okj, sizeof(okj) - 1);
+        } else {
+            static const char ej[] = "{\"ok\":false}";
+            send_response(cfd, "404 Not Found", "application/json", ej, sizeof(ej) - 1);
+        }
+    } else if (strcmp(method, "POST") == 0 && strncmp(path, "/api/fx/sound/upload", 20) == 0) {
+        char nm[48] = "custom";
+        const char *qp = strstr(path, "name=");
+        if (qp) {
+            qp += 5;
+            size_t j = 0;
+            while (*qp && *qp != '&' && j + 1 < sizeof(nm)) {
+                if (*qp == '%' && qp[1] && qp[2]) {
+                    char hx[3] = { qp[1], qp[2], 0 };
+                    nm[j++] = (char)strtol(hx, NULL, 16);
+                    qp += 3;
+                } else {
+                    nm[j++] = (*qp == '+') ? ' ' : *qp;
+                    qp++;
+                }
+            }
+            nm[j] = '\0';
+        }
+        if (raw_content_len >= 44 && raw_content_len <= 3 * 1024 * 1024 && hdr_end) {
+            uint8_t *wbuf = (uint8_t *)malloc((size_t)raw_content_len);
+            if (wbuf) {
+                size_t already = total - (size_t)((hdr_end + 4) - req);
+                if (already > (size_t)raw_content_len) already = (size_t)raw_content_len;
+                memcpy(wbuf, hdr_end + 4, already);
+                size_t got = already;
+                struct timeval utv = { 10, 0 };
+                (void)setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &utv, sizeof(utv));
+                while (got < (size_t)raw_content_len) {
+                    ssize_t r = recv(cfd, wbuf + got, (size_t)raw_content_len - got, 0);
+                    if (r <= 0) break;
+                    got += (size_t)r;
+                }
+                if (got == (size_t)raw_content_len && psn_soundboard_save_custom_wav(nm, wbuf, got) == 0) {
+                    static const char okj[] = "{\"ok\":true}";
+                    send_response(cfd, "200 OK", "application/json", okj, sizeof(okj) - 1);
+                } else {
+                    static const char ej[] = "{\"ok\":false,\"error\":\"WAV PCM invalido\"}";
+                    send_response(cfd, "400 Bad Request", "application/json", ej, sizeof(ej) - 1);
+                }
+                free(wbuf);
+            } else {
+                send_response(cfd, "500 Internal Server Error", "application/json", "{\"ok\":false}", 12);
+            }
+        } else {
+            static const char ej[] = "{\"ok\":false,\"error\":\"Tamano max 3 MB\"}";
+            send_response(cfd, "400 Bad Request", "application/json", ej, sizeof(ej) - 1);
+        }
+    } else if (strcmp(method, "GET") == 0 && strncmp(path, "/api/update/check", 17) == 0) {
+        int force = (strstr(path, "force=1") != NULL);
+        int async_mode = (strstr(path, "async=1") != NULL);
+        int ok_fetch = 1;
+        int do_fetch_sync = 0;
+        int is_checking = 0;
+        int is_checked = 0;
+        pthread_mutex_lock(&g_upd_lock);
+        int need_fetch = (!g_upd_checked || force);
+        int busy = (g_upd_phase == 1 || g_upd_phase == 2 || g_upd_phase == 3);
+        if (need_fetch && !busy) {
+            if (g_upd_checking) {
+                if (async_mode) {
+                    is_checking = 1;
+                } else {
+                    while (g_upd_checking) {
+                        pthread_mutex_unlock(&g_upd_lock);
+                        usleep(50000);
+                        pthread_mutex_lock(&g_upd_lock);
+                    }
+                    ok_fetch = g_upd_last_check_ok;
+                }
+            } else {
+                g_upd_checking = 1;
+#ifndef PLNK_EMBEDDED
+                if (async_mode) {
+                    pthread_t ctid;
+                    pthread_attr_t cattr;
+                    int crc = -1;
+                    if (pthread_attr_init(&cattr) == 0) {
+                        (void)pthread_attr_setstacksize(&cattr, 256u * 1024u);
+                        (void)pthread_attr_setdetachstate(&cattr, PTHREAD_CREATE_DETACHED);
+                        crc = pthread_create(&ctid, &cattr, ota_check_thread, NULL);
+                        pthread_attr_destroy(&cattr);
+                    }
+                    if (crc == 0) {
+                        is_checking = 1;
+                    } else {
+                        g_upd_checking = 0;
+                        ok_fetch = 0;
+                    }
+                } else
+#endif
+                {
+                    do_fetch_sync = 1;
+                }
+            }
+        } else {
+            ok_fetch = g_upd_checked ? g_upd_last_check_ok : 1;
+        }
+        is_checked = g_upd_checked;
+        pthread_mutex_unlock(&g_upd_lock);
+
+        if (do_fetch_sync) {
+            ota_run_check_sync();
+            pthread_mutex_lock(&g_upd_lock);
+            ok_fetch = g_upd_last_check_ok;
+            is_checking = g_upd_checking;
+            is_checked = g_upd_checked;
+            pthread_mutex_unlock(&g_upd_lock);
+        }
+
+        size_t escaped_cap = (size_t)PSN_OTA_NOTES_CAP * 6u + 1u;
+        char *notes_esc = (char *)malloc(escaped_cap);
+        char *jbuf = (char *)malloc(escaped_cap + 2048u);
+        if (notes_esc && jbuf) {
+            char err_esc[768];
+            pthread_mutex_lock(&g_upd_lock);
+            json_escape_str(g_upd_notes, notes_esc, escaped_cap);
+            json_escape_str(g_upd_err, err_esc, sizeof(err_esc));
+            int can_ota = upd_can_ota_locked();
+            int n = snprintf(jbuf, escaped_cap + 2048u,
+                "{\"ok\":%s,\"checking\":%d,\"checked\":%d,\"current\":\"%s\",\"latest\":\"%s\",\"update_available\":%d,"
+                "\"can_ota\":%d,\"phase\":%d,\"err\":\"%s\",\"url\":\"%s\",\"notes\":\"%s\"}",
+                ok_fetch ? "true" : "false", is_checking, is_checked, PARTYLINK_VERSION, g_upd_latest, g_upd_avail,
+                can_ota, g_upd_phase, err_esc, g_upd_url, notes_esc);
+            size_t out_len = (n > 0 && (size_t)n < escaped_cap + 2048u) ? (size_t)n : 0;
+            if (out_len == 0) {
+                static const char trunc_json[] = "{\"ok\":false,\"error\":\"respuesta demasiado grande\"}";
+                send_response(cfd, "500 Internal Server Error", "application/json", trunc_json, sizeof(trunc_json) - 1);
+            } else {
+                send_response(cfd, "200 OK", "application/json", jbuf, out_len);
+            }
+            pthread_mutex_unlock(&g_upd_lock);
+        } else {
+            send_response(cfd, "500 Internal Server Error", "application/json", "{\"ok\":false}", 12);
+        }
+        free(notes_esc);
+        free(jbuf);
+    } else if (strcmp(method, "GET") == 0 && strcmp(path, "/api/update/status") == 0) {
+        char err_esc[768];
+        char json[1024];
+        pthread_mutex_lock(&g_upd_lock);
+        json_escape_str(g_upd_err, err_esc, sizeof(err_esc));
+        int n = snprintf(json, sizeof(json), "{\"ok\":true,\"phase\":%d,\"err\":\"%s\"}", g_upd_phase, err_esc);
+        pthread_mutex_unlock(&g_upd_lock);
+        send_response(cfd, "200 OK", "application/json", json, (size_t)n);
+    } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/update/install") == 0) {
+#ifndef PLNK_EMBEDDED
+        int started = 0;
+        int already = 0;
+        int phase_now = 0;
+        pthread_mutex_lock(&g_upd_lock);
+        phase_now = g_upd_phase;
+        if (g_upd_phase == 1 || g_upd_phase == 3) {
+            already = 1;
+        } else if (g_upd_phase == 2 && upd_can_ota_locked()) {
+            already = 1;
+        } else if (upd_can_ota_locked() && psn_ota_hex_valid(g_upd_eboot_sha) &&
+                   psn_ota_hex_valid(g_upd_elf_sha)) {
+            g_upd_phase = 1;
+            g_upd_err[0] = '\0';
+            g_upd_has_eboot = 0;
+            g_upd_has_elf = 0;
+            started = 1;
+            phase_now = 1;
+        }
+        pthread_mutex_unlock(&g_upd_lock);
+        if (started) {
+            pthread_t tid;
+            pthread_attr_t attr;
+            pthread_attr_init(&attr);
+            (void)pthread_attr_setstacksize(&attr, 256u * 1024u);
+            pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+            if (pthread_create(&tid, &attr, ota_download_thread, NULL) != 0) {
+                pthread_mutex_lock(&g_upd_lock);
+                g_upd_phase = -1;
+                snprintf(g_upd_err, sizeof(g_upd_err), "No se pudo iniciar la descarga.");
+                pthread_mutex_unlock(&g_upd_lock);
+                pthread_attr_destroy(&attr);
+                static const char failj[] = "{\"ok\":false,\"error\":\"No se pudo iniciar la descarga.\"}";
+                send_response(cfd, "500 Internal Server Error", "application/json", failj, sizeof(failj) - 1);
+            } else {
+                pthread_attr_destroy(&attr);
+                static const char okj[] = "{\"ok\":true,\"phase\":1}";
+                send_response(cfd, "200 OK", "application/json", okj, sizeof(okj) - 1);
+            }
+        } else if (already) {
+            char okj[64];
+            int n = snprintf(okj, sizeof(okj), "{\"ok\":true,\"phase\":%d}", phase_now);
+            send_response(cfd, "200 OK", "application/json", okj, (size_t)n);
+        } else {
+            static const char ej[] = "{\"ok\":false,\"error\":\"No hay actualización verificable.\"}";
+            send_response(cfd, "409 Conflict", "application/json", ej, sizeof(ej) - 1);
+        }
+#else
+        static const char ej[] = "{\"ok\":false}";
+        send_response(cfd, "501 Not Implemented", "application/json", ej, sizeof(ej) - 1);
+#endif
+    } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/update/apply") == 0) {
+#ifndef PLNK_EMBEDDED
+        int can_apply = 0;
+        const char *root=psn_ota_active_root();
+        char app_path[96], service_path[96];
+        struct stat app_st, service_st;
+        if (root) {
+            snprintf(app_path,sizeof(app_path),"%s/eboot.bin",root);
+            snprintf(service_path,sizeof(service_path),"%s/assets/partylink.elf",root);
+        }
+        if (!root || stat(app_path,&app_st) || !S_ISREG(app_st.st_mode) ||
+            stat(service_path,&service_st) || !S_ISREG(service_st.st_mode)) {
+            ota_set_error("No se pudo identificar la instalación activa de PartyLink.");
+            static const char invalid[]="{\"ok\":false}";
+            send_response(cfd,"409 Conflict","application/json",invalid,sizeof(invalid)-1);
+            return;
+        }
+        int already_applying = 0;
+        ota_apply_job_t *job = NULL;
+        pthread_mutex_lock(&g_upd_lock);
+        if (g_upd_phase == 3) {
+            already_applying = 1;
+        } else if (g_upd_phase == 2 && g_upd_has_eboot && g_upd_has_elf &&
+                   upd_can_ota_locked() && psn_ota_hex_valid(g_upd_eboot_sha) &&
+                   psn_ota_hex_valid(g_upd_elf_sha)) {
+            job = (ota_apply_job_t *)calloc(1, sizeof(*job));
+            if (job) {
+                job->root=root;
+                snprintf(job->eboot_sha, sizeof(job->eboot_sha), "%s", g_upd_eboot_sha);
+                snprintf(job->elf_sha, sizeof(job->elf_sha), "%s", g_upd_elf_sha);
+                g_upd_phase = 3;
+                g_upd_err[0] = '\0';
+                can_apply = 1;
+            } else {
+                g_upd_phase = -1;
+                snprintf(g_upd_err, sizeof(g_upd_err), "Sin memoria para aplicar.");
+            }
+        }
+        pthread_mutex_unlock(&g_upd_lock);
+        if (can_apply && job) {
+            pthread_t tid;
+            pthread_attr_t attr;
+            pthread_attr_init(&attr);
+            (void)pthread_attr_setstacksize(&attr, 128u * 1024u);
+            pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+            if (pthread_create(&tid, &attr, ota_apply_thread, job) != 0) {
+                free(job);
+                pthread_mutex_lock(&g_upd_lock);
+                g_upd_phase = -1;
+                snprintf(g_upd_err, sizeof(g_upd_err), "No se pudo iniciar la instalación.");
+                pthread_mutex_unlock(&g_upd_lock);
+                pthread_attr_destroy(&attr);
+                static const char ej[] = "{\"ok\":false}";
+                send_response(cfd, "500 Internal Server Error", "application/json", ej, sizeof(ej) - 1);
+            } else {
+                pthread_attr_destroy(&attr);
+                static const char okj[] = "{\"ok\":true,\"applying\":true}";
+                send_response(cfd, "200 OK", "application/json", okj, sizeof(okj) - 1);
+            }
+        } else if (already_applying) {
+            static const char okj[] = "{\"ok\":true,\"applying\":true}";
+            send_response(cfd, "200 OK", "application/json", okj, sizeof(okj) - 1);
+        } else {
+            static const char ej[] = "{\"ok\":false}";
+            send_response(cfd, "400 Bad Request", "application/json", ej, sizeof(ej) - 1);
+        }
+#else
+        static const char ej[] = "{\"ok\":false}";
+        send_response(cfd, "501 Not Implemented", "application/json", ej, sizeof(ej) - 1);
+#endif
     } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/stop") == 0) {
         static const char stop_json[] = "{\"ok\":true,\"stopping\":true}";
         net_log_printf("[web] POST /api/stop recibido");

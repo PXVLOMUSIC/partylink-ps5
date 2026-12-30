@@ -2,6 +2,7 @@
 #include "psn_config.h"
 #include "psn_api.h"
 #include "ps5_audio.h"
+#include "psn_voice_fx.h"
 #include "net_log.h"
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -51,7 +52,7 @@ int plnk_internal_open(int seconds) {
         plnk_event("renewable",!!cfg.refresh_token[0]);
         psn_api_init(&cfg);
         extern void psn_api_leave_active_on_exit(void);
-        atexit(psn_api_leave_active_on_exit);
+
         psn_api_start_monitor();
         ps5_audio_set_volume(cfg.volume_pct);
         ps5_audio_set_muted(cfg.muted);
@@ -59,6 +60,10 @@ int plnk_internal_open(int seconds) {
         // Voice/connect opens the bridge when the user enters a party.
         // A saved setting must not start capturing on application launch.
         ps5_audio_set_mode(0);
+        psn_voice_fx_init();
+        psn_voice_fx_set_gain(cfg.mic_gain_pct);
+        atexit(psn_voice_fx_shutdown);
+        atexit(psn_api_leave_active_on_exit);
         memset(&cfg,0,sizeof(cfg));
         initialized=1;
     }

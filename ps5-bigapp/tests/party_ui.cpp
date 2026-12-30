@@ -2,13 +2,28 @@
 #include "../src/main.cpp"
 #undef main
 #include <cassert>
+extern "C" int usleep(unsigned);
 
+extern "C" int sceVideoOutSubmitFlip(std::int32_t,std::int32_t,std::uint32_t,std::int64_t){return 0;}
+extern "C" int sceVideoOutWaitVblank(std::int32_t){return 0;}
+extern "C" int plnk_daemon_active(){return 0;}
+extern "C" void plnk_media_free(void *ptr){std::free(ptr);}
 static const char *identity=nullptr;
-static bool fail_join=false;
+static bool fail_join=false, fail_stream=false;
 static const char *party_discovery=nullptr;
 static int discovery_requests=0;
+static const char *fx_fixture=nullptr;
+static bool mock_controls;
+static int mock_rn, mock_preview, mock_gate=-42;
 static int joins=0,connects=0;
 extern "C" int plnk_http_get(const char *path,char *out,size_t cap) {
+    if(mock_controls && !std::strcmp(path,"/api/fx/state")) {
+        std::snprintf(out,cap,R"({"current":{"name":"Normal"},"preview":%d,"rnnoise":%d,"gate_db":%d,"presets":[],"sounds":[]})",mock_preview,mock_rn,mock_gate);
+        return 0;
+    }
+    if(fx_fixture && !std::strcmp(path,"/api/fx/state")) {
+        std::snprintf(out,cap,"%s",fx_fixture);return 0;
+    }
     if(identity && std::strstr(path,"/live")) {
         std::snprintf(out,cap,"{\"psn\":{\"logged_in\":1,\"online_id\":\"%s\"}}",identity);return 0;
     }
@@ -22,6 +37,13 @@ extern "C" int plnk_http_get(const char *path,char *out,size_t cap) {
     std::snprintf(out,cap,"{\"voice\":{\"state\":3}}");return 0;
 }
 extern "C" int plnk_http_post(const char *path,const char *body,char *out,size_t cap) {
+    if(mock_controls && !std::strcmp(path,"/api/fx/params")) {
+        mock_preview=json_find_int(body,"preview",mock_preview);
+        mock_rn=json_find_int(body,"rnnoise",mock_rn);
+        mock_gate=json_find_int(body,"gate_db",mock_gate);
+    }
+    if(std::strstr(path,"voice/connect_async")) return -1; // exercise the synchronous fallback
+    if(fail_stream && std::strstr(path,"clip_stream/start")) return -1;
     if(std::strstr(path,"join")) { ++joins;if(fail_join) return -1; }
     if(std::strstr(path,"voice/connect")) { assert(std::strstr(body,"group-two"));++connects; }
     if(std::strstr(path,"share/start")) assert(std::strstr(body,"player-two"));
@@ -37,6 +59,32 @@ extern "C" int plnk_media_step(const char *path,size_t cap,unsigned char **out,s
     assert(*out && *len<=cap && std::strstr(path,"/api/psn/"));return 1;
 }
 int main() {
+    for (g_lang=1;g_lang<kNumLangs;++g_lang)
+        assert(std::strcmp(tr_ui("Mis perfiles"),"Mis perfiles"));
+    g_lang=0;
+    assert(factory_name("norMAL") && !factory_name("DIOS"));
+    assert(page_count(0,8)==1 && page_count(8,8)==1 && page_count(9,8)==2);
+    char catalog[16384];
+    int len=std::snprintf(catalog,sizeof(catalog),R"({"current":{"name":"DIOS","enabled":1,"reverb":45},"presets":[{"name":"Normal","custom":0},{"name":"DIOS","custom":1})");
+    for(int i=1;i<16;++i) len+=std::sprintf(catalog+len,R"(,{"name":"saved%d","custom":1})",i);
+    len+=std::sprintf(catalog+len,R"(],"sounds":[)");
+    for(int i=0;i<48;++i) len+=std::sprintf(catalog+len,R"(%s{"id":"s%d","label":"clip","custom":1})",i?",":"",i);
+    std::strcpy(catalog+len,"]}");
+    fx_fixture=catalog;
+    assert(fetch_fx_state() && g_fx.profile_count==16 && g_fx.sound_count==48);
+    assert(!std::strcmp(g_fx.profiles[0],"DIOS") && !std::strcmp(g_fx.profiles[15],"saved15"));
+    assert(next_gate(-42,1)==-39 && next_gate(-54,-1)==0 && next_gate(0,1)==-54 && next_gate(-30,1)==-30);
+    sound_trigger(kBtnL2);assert(g_fx.sound_page==3);
+    sound_trigger(kBtnR2);assert(!g_fx.sound_page);
+    sound_trigger(kBtnL1|kBtnR1);assert(!g_fx.sound_page);
+    sound_trigger(kBtnL2|kBtnR2);assert(!g_fx.sound_page);
+    assert(g_fx.reverb==45 && !std::strcmp(g_fx.sounds[47].id,"s47"));
+    step_page(g_fx.sound_page,-1,4); assert(g_fx.sound_page==3);
+    step_page(g_fx.profile_page,1,2); assert(g_fx.profile_page==1);
+    fx_fixture=R"({"presets":[{"name":"Normal","custom":0}],"sounds":[]})";
+    assert(fetch_fx_state() && !g_fx.profile_count && !g_fx.profile_page && !g_fx.sound_page);
+    fx_fixture=nullptr;
+    puts("PASS voice profiles, sound catalog, pagination and refresh");
     g_group_count=2;
     std::strcpy(g_groups[0].gid,"unrelated-chat");std::strcpy(g_groups[0].name,"Same label");
     std::strcpy(g_groups[1].gid,"target-chat");std::strcpy(g_groups[1].name,"Same label");
@@ -61,6 +109,7 @@ int main() {
     std::strcpy(g_vis_friends[1].id,"1000");
     mock_stage=0;assert(!visible_avatars() && active_media[0]);
     assert(visible_avatars() && !active_media[0]);
+    usleep(200000); // The avatar queue throttles new downloads for 180 ms.
     std::strcpy(g_vis_friends[1].id,"1001");
     mock_stage=0;assert(!visible_avatars() && active_media[0]);
     g_vis_friend_count=0;
@@ -83,6 +132,8 @@ int main() {
     std::free(webp->compressed);std::free(webp->rgba);*webp={};
     std::puts("PASS WebP chat thumbnail and full-size viewer");
     g_msgs[0].is_img=0;g_msgs[0].video=true;std::strcpy(g_msgs[0].res_id,"clip");
+    open_attachment(0); assert(clip_streaming && !std::strcmp(movie_path,"__stream__"));
+    close_movie(nullptr); fail_stream=true;
     open_attachment(0);assert(!std::strcmp(movie_path,"/api/psn/clip/demo/clip"));
     close_movie(nullptr);assert(!movie_path[0]);
     g_msgs[0]={};g_msg_count=g_vis_group_count=0;loaded_group[0]=0;
@@ -112,6 +163,8 @@ int main() {
     assert(!std::strcmp(sample[0].body,"hola } [ mundo") && !sample[0].is_img);
     assert(sample[1].is_img && !std::strcmp(sample[1].res_id,"foto"));
     assert(sample[2].video && !sample[2].is_img && !std::strcmp(sample[2].res_id,"clip"));
+    assert(parse_messages_buf(R"({"messages":[{"videoMessageDetail":{"resourceId":"file","ugcId":"clip"}}]})",sample,1)==1);
+    assert(sample[0].resource_video && !std::strcmp(sample[0].res_id,"file"));
     assert(parse_messages_buf(chat,sample,1)==1);
     assert(parse_messages_buf("{\"messages\":[{\"body\":\"cut",sample,4)==0);
     assert(parse_messages_buf("{\"messages\":[]}",sample,4)==0);
@@ -134,10 +187,12 @@ int main() {
         assert(draw_avatar(id,20,20,40));assert(draw_avatar(id,20,20,64));
     }
     std::printf("AVATARS %d OK\n",avatar_count);
-    for(int start=0; start<23; ++start) {
+    constexpr int targets=8+sizeof(controls)/sizeof(controls[0]);
+    for(int start=0; start<targets; ++start) {
+        if(start==logout_index) continue;
         for(int d:{-1,1}) {
             int nx=setting_move(start,d,0),ny=setting_move(start,0,d);
-            assert(nx>=0 && nx<23 && ny>=0 && ny<23);
+            assert(nx>=0 && nx<targets && ny>=0 && ny<targets && nx!=logout_index && ny!=logout_index);
             assert(setting_move(nx,-d,0)==start);
         }
     }
@@ -184,6 +239,8 @@ int main() {
     g_osk_mode=1; g_osk_row=1;
     handle_cursor_click(480,410);assert(!g_osk_buf[0]);
     g_osk_mode=0;
+    fx_fixture=catalog;
+    for (auto &u:g_ui_notifs) u.active=false;
     for(g_tab=0;g_tab<4;g_tab++) {
         g_sel=g_tab==3?1:0; render_ui();
         char name[64]; std::snprintf(name,sizeof(name),"build/tab%d.bgra",g_tab);
@@ -192,10 +249,45 @@ int main() {
     }
     fetch_msgs(0,true); assert(g_msg_count==1);
     fetch_msgs(0);assert(chat_failed && g_msg_count==0 && loaded_group[0]==0);
+    mock_controls=true;
+    g_tab=3;handle_cursor_click(812,788);assert(g_fx.preview && mock_preview);
+    handle_cursor_click(104,925);assert(g_fx.rnnoise);
+    handle_cursor_click(418,925);assert(!g_fx.gate_db);
+    g_tab=2;handle_cursor_click(224,832);assert(!g_fx.preview && !mock_preview);
+    handle_cursor_click(132,655);assert(!g_fx.rnnoise);
+    handle_cursor_click(401,655);assert(g_fx.gate_db==-42);
+    handle_cursor_click(737,655);assert(g_fx.gate_db==-39);
+    handle_cursor_click(224,832);assert(g_fx.preview);
+    g_tab=3;handle_cursor_click(808,925);assert(g_fx.gate_db==-42);
+    handle_cursor_click(812,788);assert(!g_fx.preview);
+    mock_controls=false;
+    puts("PASS shared mic monitor and independent gate/RNNoise across Group and Settings");
+    std::strcpy(current_session,"ui-test");
+    g_joining_party=false;
+    fx_fixture=catalog;
+    assert(fetch_fx_state());
+    g_tab=2;
+    handle_cursor_click(1120,246);
+    assert(g_fx.personal);
+    show_toast("Mis perfiles");
+    handle_cursor_click(892,302);
+    assert(!std::strcmp(g_fx.name,"DIOS") && std::strstr(g_toast_msg,"DIOS"));
+    handle_cursor_click(1604,246);
+    assert(g_fx.profile_page==1);
+    handle_cursor_click(1490,246);
+    assert(g_fx.profile_page==0);
+    handle_cursor_click(1115,436);
+    assert(g_fx.sound_page==1);
+    handle_cursor_click(1004,436);
+    assert(g_fx.sound_page==0);
     g_peer_count=8;g_live.voice_state=3;g_live.audio_mode=2;
     for(int i=0;i<8;i++) { g_peers[i].ssrc=i+1; g_peers[i].speaking=i%2; }
     adjust_peer(7,10); assert(g_peers[7].vol_pct==110);
     adjust_peer(1,0); assert(g_peers[1].muted && !g_peers[0].muted);
+    render_ui();
+    assert(g_room_size==9);
+    for(int i=0;i<10;++i) handle_cursor_click(728,246);
+    assert(g_scroll_p==6);
     for(int i=0;i<8;i++) for(int tab=0;tab<4;tab++){
         g_theme=i;g_tab=tab;g_sel=i;render_ui();
         if(tab==2 && i==1) {

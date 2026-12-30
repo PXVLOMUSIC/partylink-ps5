@@ -4,10 +4,17 @@ local_service="$build/standalone"
 mkdir -p "$local_service"
 if [[ "$service_root" != "$local_service" ]]; then cp -r "$service_root/include" "$local_service/"; fi
 cp -r "$service_root/third_party/mbedtls/include/"{mbedtls,psa} "$local_service/include/"
-for part in sys/psn_config web/psn_web psn/psn_api net/psn_http net/psn_share net/psn_ws net/psn_webrtc net/psn_srtp; do
+RN_DIR="$service_root/third_party/rnnoise"
+for rn in denoise rnn rnn_data pitch celt_lpc kiss_fft; do
+    src="$RN_DIR/$rn.c"
+    obj="$local_service/rnnoise_$rn.o"
+    PS5_PAYLOAD_SDK="$sdk_root" sh "$root/tooling/prospero-clang18" -std=gnu11 -O3 -fno-math-errno -fno-builtin-sin -fno-builtin-cos -ffunction-sections -fdata-sections -I"$RN_DIR" -c "$src" -o "$obj"
+    objects+=("$obj")
+done
+for part in sys/psn_config audio/psn_voice_fx web/psn_ota web/psn_web psn/psn_api net/psn_http net/psn_share net/psn_ws net/psn_webrtc net/psn_srtp; do
     src="$service_root/src/$part.c"
     obj="$local_service/${part##*/}.o"
-    PS5_PAYLOAD_SDK="$sdk_root" sh "$root/tooling/prospero-clang18" -std=gnu11 -O2 -ffunction-sections -fdata-sections -DPLNK_EMBEDDED -I"$service_root/include" -I"$service_root/third_party/mbedtls/include" -I"$service_root/third_party/opus/include" -c "$src" -o "$obj"
+    PS5_PAYLOAD_SDK="$sdk_root" sh "$root/tooling/prospero-clang18" -std=gnu11 -O2 -ffunction-sections -fdata-sections -DPLNK_EMBEDDED -I"$service_root/include" -I"$service_root/third_party/mbedtls/include" -I"$service_root/third_party/opus/include" -I"$RN_DIR" -c "$src" -o "$obj"
     objects+=("$obj")
 done
 for lib in opus/lib/libopus.a mbedtls/lib/libmbedtls.a mbedtls/lib/libmbedx509.a mbedtls/lib/libmbedcrypto.a; do

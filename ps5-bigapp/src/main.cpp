@@ -5,6 +5,7 @@
 #include "http_local.h"
 #include "chat_image.h"
 #include "motion.hpp"
+#include "ota_notes.h"
 #ifdef PLNK_EMBEDDED
 #include "mobile.h"
 extern "C" {
@@ -32,12 +33,14 @@ extern "C" const char *psn_webrtc_dc_log(void);
 #endif
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <pthread.h>
 #include <sys/time.h>
 
 #pragma clang diagnostic push
@@ -393,6 +396,10 @@ void stroke_round_rect(int x,int y,int w,int h,int r,int t,RGB c,int alpha) noex
         }
     }
 }
+void draw_focus_ring(int x, int y, int w, int h, int r, RGB ac) noexcept {
+    stroke_round_rect(x - 6, y - 6, w + 12, h + 12, r + 5, 3, ac, 235);
+    stroke_round_rect(x - 3, y - 3, w + 6, h + 6, r + 2, 3, hex(0xFFFFFFu), 255);
+}
 void fill_circle(int cx,int cy,int r,RGB c,int alpha) noexcept {
     for(int j=-r;j<=r;j++)for(int i=-r;i<=r;i++){
         int d=i*i+j*j;
@@ -440,6 +447,17 @@ void draw_img_icon(int x, int y, RGB c) noexcept {
     draw_line_thin(x + 2, y + 9, x + 6, y + 6, c, 220); draw_line_thin(x + 6, y + 6, x + 9, y + 8, c, 220);
     draw_line_thin(x + 9, y + 8, x + 12, y + 5, c, 220); draw_line_thin(x + 12, y + 5, x + 14, y + 9, c, 220);
 }
+void draw_download_icon(int cx, int cy, RGB c) noexcept {
+    /* Vertical shaft */
+    draw_line(cx, cy - 8, cx, cy + 2, 1, c);
+    /* Arrowhead pointing down */
+    draw_line(cx - 5, cy - 2, cx, cy + 3, 1, c);
+    draw_line(cx + 5, cy - 2, cx, cy + 3, 1, c);
+    /* Bottom tray */
+    draw_line(cx - 7, cy + 4, cx - 7, cy + 7, 1, c);
+    draw_line(cx - 7, cy + 7, cx + 7, cy + 7, 1, c);
+    draw_line(cx + 7, cy + 4, cx + 7, cy + 7, 1, c);
+}
 void draw_scrollbar(int x, int y, int h, int total, int visible, int offset, RGB ac) noexcept {
     if (total <= visible || total <= 0) return;
     fill_round_rect(x, y, 6, h, 3, hex(0xFFFFFFu), 36);
@@ -455,7 +473,6 @@ void fill_grad_h(int x, int y, int w, int h, int r, RGB c1, RGB c2, int alpha) n
         for(int j=0;j<h;j++)blend_px(x+i,y+j,ink,alpha*corner(i,j,w,h,r)/255);
     }
 }
-void fill_bar_v(int x, int y, int w, int h, RGB top, RGB bot, int alpha) noexcept { for (int yy = 0; yy < h; ++yy) fill_rect_a(x, y + yy, w, 1, lerp_rgb(top, bot, yy, h), alpha); }
 // Only shade pixels close to the rim. The large panel interiors stay flat.
 void neon_rim(int x,int y,int w,int h,int r,RGB left,RGB right,int power) noexcept {
     power=power/(vice_city()?4:2);
@@ -464,7 +481,7 @@ void neon_rim(int x,int y,int w,int h,int r,RGB left,RGB right,int power) noexce
         int dy=py<r?r-py:py>=h-r?py-h+r+1:0;
         int vert=py<h/2?py:h-1-py;
         for(int px=-glow;px<w+glow;++px) {
-            if(vert>glow && px==r+glow+1) px=w-r-glow-1;
+            if(vert>glow && px==r+glow+1 && w-r-glow-1>px) px=w-r-glow-1;
             int horiz=px<w/2?px:w-1-px;
             int dx=horiz<r?r-horiz:0;
             // Distance in quarter pixels, using the exact circle at the corners.
@@ -535,8 +552,332 @@ int utf8_next(const char *&p) noexcept {
     if ((c & 0xF8) == 0xF0 && p[1] && p[2] && p[3]) { p += 4; return '?'; }
     ++p; return '?';
 }
+const char *tr_ui(const char *s) noexcept {
+    if (!s || !s[0] || g_lang <= 0 || g_lang >= kNumLangs) return s;
+    const int L = g_lang;
+    struct TrRow { const char *es; const char *en; const char *fr; const char *de; const char *pt; };
+    static const TrRow kTr[] = {
+        {"Centro social", "Social Hub", "Centre social", "Soziales", "Centro social"},
+        {"Grupos de voz", "Voice Parties", "Groupes vocaux", "Sprachpartys", "Grupos de voz"},
+        {"Mis grupos", "My Groups", "Mes groupes", "Meine Gruppen", "Meus grupos"},
+        {"Amigos", "Friends", "Amis", "Freunde", "Amigos"},
+        {"Mensajes", "Messages", "Messages", "Nachrichten", "Mensagens"},
+        {"Sala de voz", "Voice Room", "Salon vocal", "Sprachraum", "Sala de voz"},
+        {"Preferencias", "Settings", "Préférences", "Einstellungen", "Preferências"},
+        {"Micrófono", "Microphone", "Microphone", "Mikrofon", "Microfone"},
+        {"Audio", "Audio", "Audio", "Audio", "Áudio"},
+        {"Sin llamada", "Not in a call", "Aucun appel", "Kein Anruf", "Sem chamada"},
+        {"En llamada", "In call", "En appel", "Im Anruf", "Em chamada"},
+        {"Audio entrante", "Incoming audio", "Audio entrant", "Eingehendes Audio", "Áudio recebido"},
+        {"Actualizar", "Refresh", "Actualiser", "Aktualisieren", "Atualizar"},
+        {"Actualizando...", "Refreshing...", "Actualisation...", "Aktualisiere...", "Atualizando..."},
+        {"Ver todos", "Show all", "Tout voir", "Alle anzeigen", "Ver todos"},
+        {"Visibles", "Visible", "Visibles", "Sichtbar", "Visíveis"},
+        {"+ Crear grupo", "+ New party", "+ Créer groupe", "+ Neue Party", "+ Criar grupo"},
+        {"En línea", "Online", "En ligne", "Online", "Online"},
+        {"Desconectado", "Offline", "Hors ligne", "Offline", "Offline"},
+        {"+ Añadir", "+ Add", "+ Ajouter", "+ Hinzufügen", "+ Adicionar"},
+        {"Chat", "Chat", "Chat", "Chat", "Chat"},
+        {"Invitar", "Invite", "Inviter", "Einladen", "Convidar"},
+        {"Ocultar", "Hide", "Masquer", "Ausblenden", "Ocultar"},
+        {"Iniciar", "Start", "Démarrer", "Starten", "Iniciar"},
+        {"Unirse", "Join", "Rejoindre", "Beitreten", "Entrar"},
+        {"En curso", "In progress", "En cours", "Läuft", "Em andamento"},
+        {"Conectando...", "Connecting...", "Connexion...", "Verbinde...", "Conectando..."},
+        {"En el grupo", "In Party", "Dans le groupe", "In Party", "No grupo"},
+        {"Buscar llamada", "Find party", "Chercher appel", "Party suchen", "Buscar chamada"},
+        {"Escribe un mensaje...", "Write a message...", "Écrire un message...", "Nachricht schreiben...", "Escreva uma mensagem..."},
+        {"Sin mensajes disponibles", "No messages available", "Aucun message", "Keine Nachrichten", "Sem mensagens"},
+        {"Selecciona un chat", "Select a chat", "Sélectionnez un chat", "Chat auswählen", "Selecione um chat"},
+        {"Chat de voz", "Voice Chat", "Chat vocal", "Sprachchat", "Chat de voz"},
+        {"Chat de voz  ·  En grupo", "Voice Chat  ·  In Party", "Chat vocal  ·  En groupe", "Sprachchat  ·  In Party", "Chat de voz  ·  Em grupo"},
+        {"Salir", "Exit", "Quitter", "Beenden", "Sair"},
+        {"Salir del grupo", "Leave Party", "Quitter le groupe", "Party verlassen", "Sair do grupo"},
+        {"Saliste del grupo", "Left party", "Groupe quitté", "Party verlassen", "Você saiu do grupo"},
+        {"Saliendo del grupo...", "Leaving party...", "Sortie du groupe...", "Verlasse Party...", "Saindo do grupo..."},
+        {"Siguiente", "Next", "Suivant", "Weiter", "Próximo"},
+        {"Nadie comparte pantalla", "No Share Screen", "Pas de partage", "Kein Share Screen", "Sem tela"},
+        {"Ver pantalla", "Watch Screen", "Voir écran", "Bildschirm", "Ver tela"},
+        {"Modo de audio", "Audio Mode", "Mode audio", "Audiomodus", "Modo de áudio"},
+        {"Salida de voz", "Voice Output", "Sortie vocale", "Sprachausgabe", "Saída de voz"},
+        {"Puente PSN", "PSN Bridge", "Pont PSN", "PSN-Brücke", "Ponte PSN"},
+        {"En espera", "Standby", "En attente", "Bereitschaft", "Em espera"},
+        {"Eco local", "Local Echo", "Écho local", "Lokales Echo", "Eco local"},
+        {"Voz del grupo", "Party Voice", "Voix du groupe", "Party-Sprache", "Voz do grupo"},
+        {"Mando / Cascos", "Headset / Pad", "Casque / Manette", "Headset / Pad", "Fone / Controle"},
+        {"Altavoces TV", "TV Speakers", "TV", "TV", "TV"},
+        {"Activo", "Active", "Actif", "Aktiv", "Ativo"},
+        {"Silenciado", "Muted", "Muet", "Stumm", "Mudo"},
+        {"Activar", "Unmute", "Activer", "Ton ein", "Ativar"},
+        {"Activar micro", "Unmute Mic", "Activer micro", "Mikro ein", "Ativar micro"},
+        {"Desconectar", "Disconnect", "Déconnecter", "Trennen", "Desconectar"},
+        {"Reconectar", "Reconnect", "Reconnecter", "Neu verbinden", "Reconectar"},
+        {"Buscar grupo", "Find Party", "Chercher groupe", "Party suchen", "Buscar grupo"},
+        {"Audio entrante decodificado", "Incoming audio decoded", "Audio entrant décodé", "Eingehendes Audio dekodiert", "Áudio recebido decodificado"},
+        {"Entrada del micrófono", "Microphone Input", "Entrée microphone", "Mikrofoneingang", "Entrada do microfone"},
+        {"Participantes", "Participants", "Participants", "Teilnehmer", "Participantes"},
+        {"Silenciar micro", "Mute Mic", "Couper micro", "Mikro stumm", "Silenciar micro"},
+        {"Silenciar grupo", "Deafen Party", "Couper groupe", "Party stumm", "Silenciar grupo"},
+        {"Silenciar", "Mute", "Muet", "Stumm", "Silenciar"},
+        {"Hablando", "Speaking", "Parle", "Spricht", "Falando"},
+        {"En voz", "Voice", "Vocal", "Sprache", "Voz"},
+        {"En sala", "In room", "En salon", "Im Raum", "Na sala"},
+        {"Tú", "You", "Toi", "Du", "Você"},
+        {"Esperando pista de audio...", "Waiting for audio stream...", "Attente flux audio...", "Warte auf Audiostream...", "Aguardando áudio..."},
+        {"Aún no estás en ninguna llamada", "Not in any voice party yet", "Pas encore dans un appel", "Noch in keiner Sprachparty", "Ainda não está em chamada"},
+        {"Entra en un grupo desde Social o Chats para ver y controlar a los participantes aquí.",
+         "Join a party from Social or Chats to control participants here.",
+         "Rejoignez un groupe depuis Social ou Chats pour gérer les participants ici.",
+         "Tritt einer Party über Soziales oder Chats bei, um Teilnehmer hier zu steuern.",
+         "Entre em um grupo por Social ou Chats para controlar os participantes aqui."},
+        {"Aviso: al salir de la app sin pulsar «Salir del grupo», seguirás dentro de la llamada.",
+         "Note: closing the app without pressing 'Leave Party' keeps you in the call.",
+         "Info : quitter l'app sans appuyer sur « Quitter » vous garde dans l'appel.",
+         "Hinweis: Ohne 'Party verlassen' bleibst du beim Schließen im Sprachchat.",
+         "Aviso: sair do app sem clicar em 'Sair do grupo' mantém você na chamada."},
+        {"Tema de color", "Color Theme", "Thème de couleur", "Farbthema", "Tema de cor"},
+        {"Mis temas", "My Themes", "Mes thèmes", "Meine Themen", "Meus temas"},
+        {"Idioma de las pestañas", "Interface Language", "Langue de l'interface", "Sprache", "Idioma da interface"},
+        {"Notificaciones", "Notifications", "Notifications", "Benachrichtigungen", "Notificações"},
+        {"Avisos: Activados", "Alerts: On", "Alertes : Oui", "Hinweise: Ein", "Avisos: Ativos"},
+        {"Avisos: Desactivados", "Alerts: Off", "Alertes : Non", "Hinweise: Aus", "Avisos: Desligados"},
+        {"Sonido aviso: Sí", "Alert Sound: On", "Son alerte : Oui", "Hinweiston: Ein", "Som aviso: Sim"},
+        {"Sonido aviso: No", "Alert Sound: Off", "Son alerte : Non", "Hinweiston: Aus", "Som aviso: Não"},
+        {"Sonidos y micrófono", "Sounds & Microphone", "Sons et microphone", "Töne & Mikrofon", "Sons e microfone"},
+        {"Sonido: Activado", "Sound: On", "Son : Activé", "Ton: Ein", "Som: Ativado"},
+        {"Sonido: Desactivado", "Sound: Off", "Son : Désactivé", "Ton: Aus", "Som: Desativado"},
+        {"Sonido: Silenciado", "Sound: Muted", "Son : Muet", "Ton: Stumm", "Som: Mudo"},
+        {"Probar sonido", "Test Sound", "Tester le son", "Ton testen", "Testar som"},
+        {"Música: Activada", "Music: On", "Musique : Oui", "Musik: Ein", "Música: Ativada"},
+        {"Música: Desactivada", "Music: Off", "Musique : Non", "Musik: Aus", "Música: Desativada"},
+        {"Música: Silenciada", "Music: Muted", "Musique : Muette", "Musik: Stumm", "Música: Muda"},
+        {"Probar micro", "Test Mic", "Tester micro", "Mikro testen", "Testar micro"},
+        {"Cuenta PSN", "PSN Account", "Compte PSN", "PSN-Konto", "Conta PSN"},
+        {"Servicio en segundo plano activo", "Background daemon active", "Service en arrière-plan actif", "Hintergrunddienst aktiv", "Serviço em segundo plano ativo"},
+        {"Puedes abrir juegos sin cortar la voz · Panel web en :8095",
+         "You can launch games without dropping voice · Web UI on :8095",
+         "Lancez des jeux sans couper la voix · Interface web sur :8095",
+         "Spiele starten ohne Sprachabbruch · Web-UI auf :8095",
+         "Abra jogos sem cortar a voz · Painel web em :8095"},
+        {"Revalidar sesión", "Refresh Session", "Actualiser session", "Sitzung erneuern", "Atualizar sessão"},
+        {"Introducir código", "Enter NPSSO", "Entrer le code", "Code eingeben", "Inserir código"},
+        {"Borrar código", "Clear Code", "Effacer code", "Code löschen", "Apagar código"},
+        {"Pestañas", "Tabs", "Onglets", "Tabs", "Abas"},
+        {"Cursor", "Cursor", "Curseur", "Cursor", "Cursor"},
+        {"Desplazar", "Scroll", "Défiler", "Scrollen", "Rolar"},
+        {"Elegir", "Select", "Choisir", "Auswählen", "Escolher"},
+        {"Volver", "Back", "Retour", "Zurück", "Voltar"},
+        {"Escribir", "Type", "Écrire", "Schreiben", "Escrever"},
+        {"Listo", "Ready", "Prêt", "Bereit", "Pronto"},
+        {"Derecha · Adjunto   R3 · Llamada", "Right · Media   R3 · Party", "Droite · Média   R3 · Appel", "Rechts · Medien   R3 · Party", "Direita · Mídia   R3 · Chamada"},
+        {"Arriba · Ver pantalla", "Up · Watch Screen", "Haut · Voir écran", "Hoch · Bildschirm", "Cima · Ver tela"},
+        {"Ajuste rápido de voz", "Quick Voice Tweak", "Réglage vocal rapide", "Schnelle Stimmanpassung", "Ajuste rápido de voz"},
+        {"Probar FX (Eco)", "Test FX (Echo)", "Tester FX (Écho)", "FX testen (Echo)", "Testar FX (Eco)"},
+        {"Probando FX: SÍ", "Testing FX: ON", "Test FX : OUI", "FX-Test: EIN", "Testando FX: SIM"},
+        {"L2 / R2   Página de sonidos","L2 / R2   Sound page","L2 / R2   Page de sons","L2 / R2   Soundseite","L2 / R2   Página de sons"},
+        {"Parar prueba","Stop test","Arrêter le test","Test beenden","Parar teste"},
+        {"RNNoise no disponible","RNNoise unavailable","RNNoise indisponible","RNNoise nicht verfügbar","RNNoise indisponível"},
+        {"Puerta de ruido","Noise gate","Seuil de bruit","Noise Gate","Porta de ruído"},
+        {"Escuchar mi voz","Monitor my voice","Écouter ma voix","Stimme testen","Ouvir minha voz"},
+        {"Dejar de escucharme","Stop monitoring","Arrêter le retour","Test beenden","Parar retorno"},
+        {"No se pudo ajustar la puerta","Cannot change gate","Réglage impossible","Einstellung fehlgeschlagen","Erro ao ajustar"},
+        {"No se pudo cambiar la escucha","Cannot change monitoring","Retour indisponible","Test nicht verfügbar","Retorno indisponível"},
+        {"Mis perfiles","My profiles","Mes profils","Meine Profile","Meus perfis"},
+        {"Efectos","Effects","Effets","Effekte","Efeitos"},
+        {"Restablecer","Reset","Réinitialiser","Zurücksetzen","Restaurar"},
+        {"Sonidos","Sounds","Sons","Sounds","Sons"},
+        {"Sin mando","No controller","Sans manette","Kein Controller","Sem controle"},
+        {"Perfil guardado en Mis perfiles","Saved to My profiles","Ajouté à Mes profils","Profil gespeichert","Salvo em Meus perfis"},
+        {"Guardado. Actualiza Mis perfiles","Saved. Refresh My profiles","Enregistré. Actualisez Mes profils","Gespeichert. Profile aktualisieren","Salvo. Atualize Meus perfis"},
+        {"Elige otro nombre para el perfil","Choose another profile name","Choisissez un autre nom","Anderen Profilnamen wählen","Escolha outro nome"},
+        {"No se pudo guardar el perfil (máximo 16)","Cannot save profile (max 16)","Enregistrement impossible (max. 16)","Speichern fehlgeschlagen (max. 16)","Erro ao salvar perfil (máx. 16)"},
+        {"No se pudieron actualizar los perfiles","Cannot refresh profiles","Actualisation impossible","Profilaktualisierung fehlgeschlagen","Erro ao atualizar perfis"},
+        {"No se pudo aplicar el perfil","Cannot apply profile","Profil non appliqué","Profil nicht angewendet","Erro ao aplicar perfil"},
+        {"Nombre no válido","Invalid name","Nom invalide","Ungültiger Name","Nome inválido"},
+        {"Ajusta tu voz y pulsa Guardar perfil para añadirlo aquí.","Adjust your voice and choose Save Profile.","Réglez votre voix et sélectionnez Sauvegarder.","Stimme anpassen und Profil speichern wählen.","Ajuste sua voz e escolha Salvar perfil."},
+        {"R · Desplazar    L1/R1 · Página","R · Scroll    L1/R1 · Page","R · Défiler    L1/R1 · Page","R · Scrollen    L1/R1 · Seite","R · Rolar    L1/R1 · Página"},
+        {"R   ·   Desplazar lista","R   ·   Scroll list","R   ·   Défiler","R   ·   Liste scrollen","R   ·   Rolar lista"},
+        {"Guardar perfil", "Save Profile", "Sauvegarder", "Profil speichern", "Salvar perfil"},
+        {"Reset Normal", "Reset Normal", "Normal", "Normal", "Normal"},
+        {"Panel de Sonidos", "Soundboard", "Boîte à sons", "Soundboard", "Painel de Sons"},
+        {"Oír yo: SÍ", "Hear Self: ON", "M'entendre : OUI", "Selbst hören: EIN", "Ouvir eu: SIM"},
+        {"Oír yo: NO", "Hear Self: OFF", "M'entendre : NON", "Selbst hören: AUS", "Ouvir eu: NÃO"},
+        {"Parar", "Stop", "Stop", "Stopp", "Parar"},
+        {"Clip de vídeo", "Video Clip", "Clip vidéo", "Videoclip", "Clipe de vídeo"},
+        {"Cargando videoclip...", "Loading video clip...", "Chargement du clip...", "Lade Videoclip...", "Carregando clipe..."},
+        {"Cargando foto...", "Loading photo...", "Chargement photo...", "Lade Foto...", "Carregando foto..."},
+        {"Cargando foto…", "Loading photo...", "Chargement photo...", "Lade Foto...", "Carregando foto..."},
+        {"Cargando miniatura...", "Loading thumbnail...", "Chargement miniature...", "Lade Vorschau...", "Carregando miniatura..."},
+        {"Enlace de YouTube", "YouTube Link", "Lien YouTube", "YouTube-Link", "Link do YouTube"},
+        {"▶   Pulsa X para reproducir vídeo", "▶   Press X to play video", "▶   Appuyez sur X pour lire", "▶   X zum Abspielen drücken", "▶   Pressione X para reproduzir"},
+        {"Pausa", "Pause", "Pause", "Pause", "Pausar"},
+        {"Reanudar", "Resume", "Reprendre", "Fortsetzen", "Retomar"},
+        {"Salir (O)", "Exit (O)", "Quitter (O)", "Beenden (O)", "Sair (O)"},
+        {"Llamada / Social", "Party / Social", "Appel / Social", "Party / Soziales", "Chamada / Social"},
+        {"Mensaje nuevo", "New Message", "Nouveau message", "Neue Nachricht", "Nova mensagem"},
+        {"Nuevo mensaje", "New Message", "Nouveau message", "Neue Nachricht", "Nova mensagem"},
+        {"Conectado", "Connected", "Connecté", "Verbunden", "Conectado"},
+        {"Enviar mensaje", "Send message", "Envoyer un message", "Nachricht senden", "Enviar mensagem"},
+        {"Añadir amigo (onlineId)", "Add friend (onlineId)", "Ajouter un ami (onlineId)", "Freund hinzufügen (onlineId)", "Adicionar amigo (onlineId)"},
+        {"Nombre del tema", "Theme name", "Nom du thème", "Themenname", "Nome do tema"},
+        {"Nombre del perfil FX", "Voice FX profile name", "Nom du profil FX", "FX-Profilname", "Nome do perfil FX"},
+        {"Introducir NPSSO de PlayStation", "Enter PlayStation NPSSO", "Entrer le NPSSO PlayStation", "PlayStation NPSSO eingeben", "Inserir NPSSO da PlayStation"},
+        {"Espacio", "Space", "Espace", "Leer", "Espaço"},
+        {"Borrar", "Delete", "Effacer", "Löschen", "Apagar"},
+        {"Enviar (X)", "Submit (X)", "Envoyer (X)", "Senden (X)", "Enviar (X)"},
+        {"Cancelar (O)", "Cancel (O)", "Annuler (O)", "Abbrechen (O)", "Cancelar (O)"},
+        {"Demonio", "Demon", "Démon", "Dämon", "Demônio"},
+        {"Ardilla", "Chipmunk", "Écureuil", "Eichhörnchen", "Esquilo"},
+        {"Walkie-Talkie", "Walkie-Talkie", "Talkie-Walkie", "Funkgerät", "Walkie-Talkie"},
+        {"Cueva", "Cave", "Grotte", "Höhle", "Caverna"},
+        {"Narrador", "Announcer", "Narrateur", "Sprecher", "Narrador"},
+        {"Iglesia", "Church", "Église", "Kirche", "Igreja"},
+        {"Personalizado", "Custom", "Personnalisé", "Benutzerdef.", "Personalizado"},
+        {"Patito", "Duck Quack", "Canard", "Ente", "Patinho"},
+        {"Pedo", "Fart", "Pet", "Furz", "Pum"},
+        {"Censura", "Censor Beep", "Bip censure", "Zensur-Piep", "Censura"},
+        {"Grillos", "Crickets", "Grillons", "Grillen", "Grilos"},
+        {"Timbre", "Doorbell", "Sonnette", "Türklingel", "Campainha"},
+        {"Aplausos", "Applause", "Applaudissements", "Applaus", "Aplausos"},
+        {"Perfil guardado", "Profile saved", "Profil sauvegardé", "Profil gespeichert", "Perfil salvo"},
+        {"Actualizaciones", "Updates", "Mises à jour", "Updates", "Atualizações"},
+        {"Buscar actualizaciones", "Check Updates", "Vérifier MàJ", "Updates prüfen", "Buscar atualizações"},
+        {"Comprobando...", "Checking...", "Vérification...", "Prüfe...", "Verificando..."},
+        {"Sin conexión con GitHub", "GitHub unreachable", "GitHub inaccessible", "GitHub nicht erreichbar", "Sem conexão com GitHub"},
+        {"Nueva versión", "New version", "Nouvelle version", "Neue Version", "Nova versão"},
+        {"Nueva actualización", "New update", "Nouvelle MàJ", "Neues Update", "Nova atualização"},
+        {"Hay una nueva actualización", "A new update is available", "Une nouvelle MàJ est disponible", "Ein neues Update ist verfügbar", "Há uma nova atualização"},
+        {"Actualización", "Update", "MàJ", "Update", "Atualização"},
+        {"Actualización disponible", "Update Available", "Mise à jour disponible", "Update verfügbar", "Atualização disponível"},
+        {"Instalar actualización", "Install Update", "Installer la MàJ", "Update installieren", "Instalar atualização"},
+        {"Más tarde", "Later", "Plus tard", "Später", "Mais tarde"},
+        {"Descargando y verificando actualización...", "Downloading & verifying update...", "Téléchargement et vérification...", "Lade & prüfe Update...", "Baixando e verificando atualização..."},
+        {"Descarga verificada. Cerrando PartyLink para instalar...", "Verified! Closing PartyLink to install...", "Vérifié ! Fermeture pour installer...", "Geprüft! Schließe PartyLink zur Installation...", "Verificado! Fechando PartyLink para instalar..."},
+        {"Espera la notificación de PS5 antes de volver a abrir la app.", "Wait for the PS5 notification before reopening the app.", "Attendez la notification PS5 avant de rouvrir l'app.", "Warte auf die PS5-Meldung vor dem Neustart.", "Aguarde a notificação do PS5 antes de reabrir."},
+        {"Novedades de esta versión:", "What's new in this version:", "Nouveautés de cette version :", "Neu in dieser Version:", "Novidades desta versão:"},
+        {"Sin notas de esta versión.", "No release notes for this version.", "Aucune note pour cette version.", "Keine Versionshinweise.", "Sem notas desta versão."},
+        {"No hay actualización verificable.", "No verifiable update available.", "Aucune mise à jour vérifiable.", "Kein prüfbares Update verfügbar.", "Nenhuma atualização verificável."},
+        {"Sin paquete OTA verificado.", "No verified OTA package.", "Aucun paquet OTA vérifié.", "Kein geprüftes OTA-Paket.", "Nenhum pacote OTA verificado."},
+        {"Error al descargar o verificar eboot.bin.", "Failed to download or verify eboot.bin.", "Échec du téléchargement ou de la vérification d'eboot.bin.", "eboot.bin konnte nicht geladen oder geprüft werden.", "Falha ao baixar ou verificar eboot.bin."},
+        {"Error al descargar o verificar partylink.elf.", "Failed to download or verify partylink.elf.", "Échec du téléchargement ou de la vérification de partylink.elf.", "partylink.elf konnte nicht geladen oder geprüft werden.", "Falha ao baixar ou verificar partylink.elf."},
+        {"No se pudo preparar eboot.bin.", "Could not stage eboot.bin.", "Impossible de préparer eboot.bin.", "eboot.bin konnte nicht vorbereitet werden.", "Não foi possível preparar eboot.bin."},
+        {"No se pudo preparar partylink.elf.", "Could not stage partylink.elf.", "Impossible de préparer partylink.elf.", "partylink.elf konnte nicht vorbereitet werden.", "Não foi possível preparar partylink.elf."},
+        {"No se pudo respaldar eboot.bin.", "Could not back up eboot.bin.", "Impossible de sauvegarder eboot.bin.", "eboot.bin konnte nicht gesichert werden.", "Não foi possível fazer backup de eboot.bin."},
+        {"No se pudo respaldar partylink.elf.", "Could not back up partylink.elf.", "Impossible de sauvegarder partylink.elf.", "partylink.elf konnte nicht gesichert werden.", "Não foi possível fazer backup de partylink.elf."},
+        {"No se pudo reemplazar eboot.bin.", "Could not replace eboot.bin.", "Impossible de remplacer eboot.bin.", "eboot.bin konnte nicht ersetzt werden.", "Não foi possível substituir eboot.bin."},
+        {"No se pudo reemplazar partylink.elf.", "Could not replace partylink.elf.", "Impossible de remplacer partylink.elf.", "partylink.elf konnte nicht ersetzt werden.", "Não foi possível substituir partylink.elf."},
+        {"No se pudo iniciar la descarga.", "Could not start the download.", "Impossible de démarrer le téléchargement.", "Download konnte nicht gestartet werden.", "Não foi possível iniciar o download."},
+        {"No se pudo iniciar la instalación.", "Could not start the installation.", "Impossible de démarrer l'installation.", "Installation konnte nicht gestartet werden.", "Não foi possível iniciar a instalação."},
+        {"Sin memoria para aplicar.", "Not enough memory to apply.", "Mémoire insuffisante pour appliquer.", "Nicht genügend Speicher zum Anwenden.", "Memória insuficiente para aplicar."},
+        {"Faltan archivos para instalar la actualización.", "Files required to install the update are missing.", "Fichiers requis pour installer la MàJ manquants.", "Für die Installation erforderliche Dateien fehlen.", "Faltam arquivos para instalar a atualização."},
+        {"Ruta de respaldo demasiado larga.", "Backup path is too long.", "Chemin de sauvegarde trop long.", "Sicherungspfad ist zu lang.", "Caminho de backup muito longo."},
+        {"Rutas de actualización inválidas.", "Invalid update paths.", "Chemins de mise à jour invalides.", "Ungültige Update-Pfade.", "Caminhos de atualização inválidos."},
+        {"Error al instalar la actualización.", "Failed to install the update.", "Échec de l'installation de la MàJ.", "Update konnte nicht installiert werden.", "Falha ao instalar a atualização."},
+        {"Error de actualización.", "Update error.", "Erreur de mise à jour.", "Update-Fehler.", "Erro de atualização."},
+        {"No se pudo conectar con el servicio", "Could not reach the service", "Impossible de joindre le service", "Dienst nicht erreichbar", "Não foi possível conectar ao serviço"},
+        {"Actualización instalada. Vuelve a abrir PartyLink.", "Update installed. Reopen PartyLink.", "MàJ installée. Rouvrez PartyLink.", "Update installiert. PartyLink neu öffnen.", "Atualização instalada. Reabra o PartyLink."},
+        {"Actualización verificada. Lista para instalar.", "Update verified. Ready to install.", "Mise à jour vérifiée. Prête à installer.", "Update geprüft. Bereit zur Installation.", "Atualização verificada. Pronta para instalar."},
+        {"Actualización verificada. Cerrando PartyLink para instalar...", "Update verified. Closing PartyLink to install...", "MàJ vérifiée. Fermeture de PartyLink pour installer...", "Update geprüft. PartyLink wird zur Installation geschlossen...", "Atualização verificada. Fechando o PartyLink para instalar..."},
+        {"Instalando actualización...", "Installing update...", "Installation de la MàJ...", "Update wird installiert...", "Instalando atualização..."},
+        {"Invitación enviada", "Invite sent", "Invitation envoyée", "Einladung gesendet", "Convite enviado"},
+        {"Iniciando grupo e invitando...", "Starting party & inviting...", "Lancement du groupe et invitation...", "Starte Party & lade ein...", "Iniciando grupo e convidando..."},
+        {"Grupo iniciado e invitación enviada", "Party started & invite sent", "Groupe lancé et invitation envoyée", "Party gestartet & Einladung gesendet", "Grupo iniciado e convite enviado"},
+        {"Error al invitar", "Failed to invite", "Échec de l'invitation", "Einladung fehlgeschlagen", "Erro ao convidar"},
+        {"Actualización lista · Cierra PartyLink con el botón PS", "Update ready · Close PartyLink via the PS button", "MàJ prête · Fermez PartyLink avec la touche PS", "Update bereit · Schließe PartyLink per PS-Taste", "Atualização pronta · Feche o PartyLink pelo botão PS"},
+        {"Pulsa PS → Opciones → Cerrar app y espera el aviso de PS5.", "Press PS → Options → Close App and wait for the PS5 notice.", "Appuyez sur PS → Options → Fermer et attendez la notif PS5.", "Drücke PS → Optionen → Schließen und warte auf die PS5-Meldung.", "Pressione PS → Opções → Fechar app e aguarde o aviso do PS5."},
+        {"error de actualización", "update error", "erreur de MàJ", "Update-Fehler", "erro de atualização"},
+        {"espera", "wait", "attendez", "bitte warten", "aguarde"},
+        {"espera un momento", "please wait", "veuillez patienter", "bitte warten", "aguarde um momento"},
+    };
+    for (const auto &row : kTr) {
+        if (!std::strcmp(s, row.es)) {
+            return (L == 1) ? row.en : (L == 2) ? row.fr : (L == 3) ? row.de : row.pt;
+        }
+    }
+    /* Dynamic patterns (numbers, counters, notifications, chat invite text) */
+    static char rbuf[8][256];
+    static int ridx = 0;
+    char *out = rbuf[ridx];
+    ridx = (ridx + 1) & 7;
+
+    int a = 0, b = 0;
+    if (std::sscanf(s, "%d en línea de %d", &a, &b) == 2) {
+        const char *fmt = (L==1) ? "%d online of %d" : (L==2) ? "%d en ligne sur %d" : (L==3) ? "%d online von %d" : "%d online de %d";
+        std::snprintf(out, 256, fmt, a, b); return out;
+    }
+    if (std::sscanf(s, "Conversaciones (%d / %d)", &a, &b) == 2) {
+        const char *fmt = (L==1) ? "Conversations (%d / %d)" : (L==2) ? "Conversations (%d / %d)" : (L==3) ? "Chats (%d / %d)" : "Conversas (%d / %d)";
+        std::snprintf(out, 256, fmt, a, b); return out;
+    }
+    if (std::sscanf(s, "En la sala (%d)", &a) == 1) {
+        const char *fmt = (L==1) ? "In party (%d)" : (L==2) ? "En salon (%d)" : (L==3) ? "In Party (%d)" : "Na sala (%d)";
+        std::snprintf(out, 256, fmt, a); return out;
+    }
+    if (std::sscanf(s, "%d de %d", &a, &b) == 2) {
+        const char *fmt = (L==1) ? "%d of %d" : (L==2) ? "%d sur %d" : (L==3) ? "%d von %d" : "%d de %d";
+        std::snprintf(out, 256, fmt, a, b); return out;
+    }
+    if (std::sscanf(s, "Duración aviso: %ds", &a) == 1) {
+        const char *fmt = (L==1) ? "Alert duration: %ds" : (L==2) ? "Durée alerte : %ds" : (L==3) ? "Anzeigedauer: %ds" : "Duração aviso: %ds";
+        std::snprintf(out, 256, fmt, a); return out;
+    }
+    if (std::sscanf(s, "Volumen de voz: %d%%", &a) == 1) {
+        const char *fmt = (L==1) ? "Voice volume: %d%%" : (L==2) ? "Volume vocal : %d%%" : (L==3) ? "Sprachlautstärke: %d%%" : "Volume de voz: %d%%";
+        std::snprintf(out, 256, fmt, a); return out;
+    }
+    if (!std::strncmp(s, "Sesión activa: ", 16)) {
+        const char *pfx = (L==1) ? "Active session: " : (L==2) ? "Session active : " : (L==3) ? "Aktive Sitzung: " : "Sessão ativa: ";
+        std::snprintf(out, 256, "%s%s", pfx, s + 16); return out;
+    }
+    if (!std::strncmp(s, "Tema: ", 6)) {
+        const char *pfx = (L==1) ? "Theme: " : (L==2) ? "Thème : " : (L==3) ? "Thema: " : "Tema: ";
+        std::snprintf(out, 256, "%s%s", pfx, s + 6); return out;
+    }
+    if (!std::strncmp(s, "Idioma: ", 8)) {
+        const char *pfx = (L==1) ? "Language: " : (L==2) ? "Langue : " : (L==3) ? "Sprache: " : "Idioma: ";
+        std::snprintf(out, 256, "%s%s", pfx, s + 8); return out;
+    }
+    if (!std::strncmp(s, "Llamada disponible: ", 20)) {
+        const char *pfx = (L==1) ? "Party available: " : (L==2) ? "Appel disponible : " : (L==3) ? "Party verfügbar: " : "Chamada disponível: ";
+        std::snprintf(out, 256, "%s%s", pfx, s + 20); return out;
+    }
+    if (!std::strncmp(s, "Llamada iniciada en ", 20)) {
+        const char *pfx = (L==1) ? "Party started in " : (L==2) ? "Appel lancé dans " : (L==3) ? "Party gestartet in " : "Chamada iniciada em ";
+        std::snprintf(out, 256, "%s%s", pfx, s + 20); return out;
+    }
+    if (!std::strncmp(s, "Grupo de ", 9)) {
+        const char *pfx = (L==1) ? "Party of " : (L==2) ? "Groupe de " : (L==3) ? "Party von " : "Grupo de ";
+        std::snprintf(out, 256, "%s%s", pfx, s + 9); return out;
+    }
+    if (!std::strncmp(s, "Uniéndote al grupo", 19)) {
+        const char *pfx = (L==1) ? "Joining party" : (L==2) ? "Connexion au groupe" : (L==3) ? "Trete Party bei" : "Entrando no grupo";
+        std::snprintf(out, 256, "%s%s", pfx, s + 19); return out;
+    }
+    if (!std::strncmp(s, "Nueva versión disponible: ", 27)) {
+        const char *pfx = (L==1) ? "New version available: " : (L==2) ? "Nouvelle version disponible : " : (L==3) ? "Neue Version verfügbar: " : "Nova versão disponível: ";
+        std::snprintf(out, 256, "%s%s", pfx, s + 27); return out;
+    }
+    if (!std::strncmp(s, "Actualizado (", 13)) {
+        const char *pfx = (L==1) ? "Up to date (" : (L==2) ? "À jour (" : (L==3) ? "Aktuell (" : "Atualizado (";
+        std::snprintf(out, 256, "%s%s", pfx, s + 13); return out;
+    }
+    if (const char *pm = std::strstr(s, " más")) {
+        size_t pre = static_cast<size_t>(pm - s);
+        const char *rep = (L==1) ? " more" : (L==2) ? " de plus" : (L==3) ? " mehr" : " mais";
+        if (pre < 220) { std::snprintf(out, 256, "%.*s%s%s", (int)pre, s, rep, pm + 5); return out; }
+    }
+    if (const char *pi = std::strstr(s, " ha invitado al círculo a unirse a un grupo.")) {
+        size_t pre = static_cast<size_t>(pi - s);
+        const char *rep = (L==1) ? " invited the group to join a party." :
+                          (L==2) ? " a invité le groupe à rejoindre une party." :
+                          (L==3) ? " hat die Gruppe zu einer Party eingeladen." :
+                                   " convidou o grupo para entrar em uma party.";
+        if (pre < 140) { std::snprintf(out, 256, "%.*s%s", (int)pre, s, rep); return out; }
+    }
+    return s;
+}
 void draw_ttf(int x, int y, const char *text, int px_size, RGB c, bool bold, int max_w = 0) noexcept {
-    if (!text) return; stbtt_fontinfo *fi = (bold && g_has_bold) ? &g_font_bold : &g_font_reg; if (!g_has_reg && !g_has_bold) return;
+    if (!text) return; text = tr_ui(text); stbtt_fontinfo *fi = (bold && g_has_bold) ? &g_font_bold : &g_font_reg; if (!g_has_reg && !g_has_bold) return;
     float sc = stbtt_ScaleForPixelHeight(fi, static_cast<float>(px_size)); int asc = 0, desc = 0, gap = 0; stbtt_GetFontVMetrics(fi, &asc, &desc, &gap);
     int base = y + static_cast<int>(static_cast<float>(asc) * sc), limit = max_w > 0 ? x + max_w : kW - 16, cx = x; const char *p = text;
     while (*p) {
@@ -550,9 +891,24 @@ void draw_ttf(int x, int y, const char *text, int px_size, RGB c, bool bold, int
     }
 }
 int measure_ttf(const char *text, int px_size, bool bold) noexcept {
-    if (!text) return 0; int w = 0; const char *p = text;
+    if (!text) return 0; text = tr_ui(text); int w = 0; const char *p = text;
     while (*p) { int cp = utf8_next(p); if (!cp) break; if (const CachedGlyph *g = get_glyph(cp, px_size, bold ? 1 : 0)) w += g->adv; }
     return w;
+}
+/* Raw variants for release notes: never pass user/release text through tr_ui. */
+void draw_ttf_raw(int x, int y, const char *text, int px_size, RGB c, bool bold, int max_w = 0) noexcept {
+    if (!text) return; stbtt_fontinfo *fi = (bold && g_has_bold) ? &g_font_bold : &g_font_reg; if (!g_has_reg && !g_has_bold) return;
+    float sc = stbtt_ScaleForPixelHeight(fi, static_cast<float>(px_size)); int asc = 0, desc = 0, gap = 0; stbtt_GetFontVMetrics(fi, &asc, &desc, &gap);
+    int base = y + static_cast<int>(static_cast<float>(asc) * sc), limit = max_w > 0 ? x + max_w : kW - 16, cx = x; const char *p = text;
+    while (*p) {
+        int cp = utf8_next(p); if (!cp) break; const CachedGlyph *g = get_glyph(cp, px_size, bold ? 1 : 0); if (!g) continue;
+        if (cx + g->adv > limit) break;
+        if (g->w > 0 && g->h > 0) {
+            const std::uint8_t *bm = g_gpool + g->offset; int dx = cx + g->x0, dy = base + g->y0;
+            for (int r = 0; r < g->h; ++r) for (int co = 0; co < g->w; ++co) if (bm[r * g->w + co]) blend_px(dx + co, dy + r, c, bm[r * g->w + co]);
+        }
+        cx += g->adv;
+    }
 }
 void draw_btn_box(int x, int y, int w, int h, const char *label, RGB bg, RGB bd, RGB tc, bool bold = true) noexcept {
     bool primary=bg.r==16 && bg.g==85 && bg.b==75;
@@ -862,6 +1218,116 @@ struct ProfileDetail {
 };
 ProfileDetail g_prof{};
 bool g_confirm_logout = false;
+struct FxSoundItem { char id[48]{}; char label[48]{}; bool custom = false; };
+struct FxUiState {
+    bool open = false;
+    bool enabled = false;
+    bool preview = false;
+    bool sb_monitor = true;
+    char name[32]{"Normal"};
+    int pitch = 0, robot_hz = 0, robot_mix = 0, radio = 0, echo_ms = 120, echo_mix = 0, drive = 0, reverb = 0;
+    bool rnnoise = false;
+    int gate_db = -42;
+    int last_gate = -42;
+    int sb_vol = 85;
+    FxSoundItem sounds[48]{};
+    char profiles[16][32]{};
+    int profile_count = 0;
+    bool personal = false;
+    int profile_page = 0, sound_page = 0;
+    int sound_count = 0;
+};
+FxUiState g_fx{};
+int g_room_size = 0;
+bool fetch_fx_state() noexcept;
+int page_count(int n, int size) noexcept { return n > 0 ? 1 + (n-1)/size : 1; }
+void step_page(int &page, int delta, int count) noexcept {
+    page = (page + count + (delta < 0 ? -1 : 1)) % count;
+}
+void sound_trigger(std::uint32_t hit) noexcept {
+    const auto trigger=hit & (kBtnL2|kBtnR2);
+    if (trigger==kBtnL2 || trigger==kBtnR2)
+        step_page(g_fx.sound_page,trigger==kBtnL2?-1:1,page_count(g_fx.sound_count,12));
+}
+int next_gate(int db,int dir) noexcept {
+    if (!db) return dir>0 ? -54 : 0;
+    int next=db+3*dir;
+    return next < -54 ? 0 : next > -30 ? -30 : next;
+}
+
+bool g_upd_checked = false;
+bool g_upd_avail = false;
+bool g_upd_can_ota = false;
+bool g_upd_modal = false;
+bool g_upd_exit_now = false;
+bool g_upd_install_armed = false;
+int g_upd_modal_btn = 0;
+int g_upd_phase = 0;
+char g_upd_latest[64]{"v1.1.0"};
+char g_upd_notes[16384]{};
+char g_upd_err[128]{};
+int g_upd_btn_x = 0, g_upd_btn_w = 0;
+constexpr int kUpdMaxNoteLines = 400;
+constexpr int kUpdNoteLineLen = 256;
+char g_upd_lines[kUpdMaxNoteLines][kUpdNoteLineLen];
+int g_upd_line_count = 0;
+int g_upd_scroll = 0;
+int g_upd_lines_lang = -1;
+constexpr const char *kAppVersion = "v1.1.0";
+
+struct UpdCheckResult {
+    bool ok = false;
+    bool avail = false;
+    bool can_ota = false;
+    int phase = 0;
+    char latest[64]{};
+    char err[128]{};
+    char notes[16384]{};
+};
+static bool g_upd_poll_pending = false;
+static bool g_upd_poll_show = false;
+static std::uint64_t g_upd_poll_next_ms = 0;
+
+struct FocusRect { int x, y, w, h; };
+FocusRect g_c_targets[64]{};
+int g_c_count = 0;
+void add_c_target(int x, int y, int w, int h) noexcept {
+    if (g_c_count < 64) g_c_targets[g_c_count++] = {x, y, w, h};
+}
+int move_spatial_focus(int cur, int dx, int dy) noexcept {
+    if (g_c_count <= 0) return 0;
+    if (cur < 0 || cur >= g_c_count) return 0;
+    const auto &a = g_c_targets[cur];
+    const int acx = a.x + a.w / 2, acy = a.y + a.h / 2;
+    int best = -1, best_score = 0x7FFFFFFF;
+    for (int i = 0; i < g_c_count; ++i) {
+        if (i == cur) continue;
+        const auto &b = g_c_targets[i];
+        const int bcx = b.x + b.w / 2, bcy = b.y + b.h / 2;
+        const int vx = bcx - acx, vy = bcy - acy;
+        if (dx > 0 && vx <= 6) continue;
+        if (dx < 0 && vx >= -6) continue;
+        if (dy > 0 && vy <= 6) continue;
+        if (dy < 0 && vy >= -6) continue;
+        int primary = dx ? (vx < 0 ? -vx : vx) : (vy < 0 ? -vy : vy);
+        int secondary = dx ? (vy < 0 ? -vy : vy) : (vx < 0 ? -vx : vx);
+        int score = primary + secondary * 3;
+        if (score < best_score) { best_score = score; best = i; }
+    }
+    return best;
+}
+constexpr const char *kFxFactoryNames[8] = {
+    "Normal", "Demonio", "Ardilla", "Robot", "Walkie-Talkie", "Cueva", "Narrador", "Iglesia"
+};
+bool factory_name(const char *name) noexcept {
+    for (auto preset : kFxFactoryNames) {
+        const char *a = name, *b = preset;
+        auto lower = [](char c){ return c >= 'A' && c <= 'Z' ? c + 32 : int(c); };
+        while (*a && lower(*a) == lower(*b)) { ++a; ++b; }
+        if (!*a && !*b) return true;
+    }
+    return false;
+}
 int g_tab = 0, g_col = 0, g_sel = 0, g_gfocus = 0, g_cur_chat = 0;
 int g_row_action = 0;
 int g_scroll_f = 0, g_scroll_g = 0, g_scroll_c = 0, g_scroll_m = 0, g_scroll_p = 0;
@@ -989,7 +1455,105 @@ void format_ts_hhmm(const char *ts_ms_str, char *out, std::size_t cap) noexcept 
 }
 int json_find_int(const char *j, const char *k, int fb) noexcept { char pat[64]; std::snprintf(pat, sizeof(pat), "\"%s\":", k); const char *p = std::strstr(j, pat); if (!p) return fb; p += std::strlen(pat); while (*p == ' ' || *p == '\t') ++p; return std::atoi(p); }
 std::uint64_t json_find_u64(const char *j, const char *k) noexcept { char pat[64]; std::snprintf(pat, sizeof(pat), "\"%s\":", k); const char *p = std::strstr(j, pat); if (!p) return 0; p += std::strlen(pat); while (*p == ' ' || *p == '\t') ++p; return std::strtoull(p, nullptr, 10); }
-int json_find_str(const char *j, const char *k, char *out, std::size_t cap) noexcept { char pat[64]; std::snprintf(pat, sizeof(pat), "\"%s\":\"", k); const char *p = std::strstr(j, pat); if (!p) return 0; p += std::strlen(pat); std::size_t i = 0; while (*p && *p != '"' && i + 1 < cap) { if (*p == '\\' && p[1]) ++p; out[i++] = *p++; } out[i] = '\0'; return 1; }
+int json_hex4(const char *&p, unsigned &out) noexcept {
+    unsigned v = 0;
+    for (int i = 0; i < 4; ++i) {
+        char c = p[i];
+        unsigned d;
+        if (c >= '0' && c <= '9') d = static_cast<unsigned>(c - '0');
+        else if (c >= 'a' && c <= 'f') d = static_cast<unsigned>(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') d = static_cast<unsigned>(c - 'A' + 10);
+        else return 0;
+        v = (v << 4) | d;
+    }
+    p += 4;
+    out = v;
+    return 1;
+}
+void json_append_cp(char *out, std::size_t cap, std::size_t &i, unsigned cp) noexcept {
+    if (cp == 0) return;
+    if (cp < 0x80u) {
+        if (i + 1 < cap) out[i++] = static_cast<char>(cp);
+    } else if (cp < 0x800u) {
+        if (i + 2 < cap) {
+            out[i++] = static_cast<char>(0xC0u | (cp >> 6));
+            out[i++] = static_cast<char>(0x80u | (cp & 0x3Fu));
+        }
+    } else if (cp < 0x10000u) {
+        if (i + 3 < cap) {
+            out[i++] = static_cast<char>(0xE0u | (cp >> 12));
+            out[i++] = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+            out[i++] = static_cast<char>(0x80u | (cp & 0x3Fu));
+        }
+    } else {
+        if (i + 4 < cap) {
+            out[i++] = static_cast<char>(0xF0u | (cp >> 18));
+            out[i++] = static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu));
+            out[i++] = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+            out[i++] = static_cast<char>(0x80u | (cp & 0x3Fu));
+        }
+    }
+}
+int json_find_str(const char *j, const char *k, char *out, std::size_t cap) noexcept {
+    if (!out || cap == 0) return 0;
+    out[0] = '\0';
+    if (!j || !k) return 0;
+    char pat[64];
+    std::snprintf(pat, sizeof(pat), "\"%s\"", k);
+    const char *search = j;
+    while (const char *hit = std::strstr(search, pat)) {
+        const char *p = hit + std::strlen(pat);
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+        if (*p != ':') { search = hit + 1; continue; }
+        ++p;
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+        if (*p != '"') { search = hit + 1; continue; }
+        ++p;
+        std::size_t i = 0;
+        while (*p && *p != '"') {
+            unsigned cp = 0;
+            if (*p != '\\') {
+                unsigned char ch = static_cast<unsigned char>(*p++);
+                if (ch < 0x20u) return 0;
+                if (i + 1 < cap) out[i++] = static_cast<char>(ch);
+                continue;
+            }
+            ++p;
+            if (!*p) return 0;
+            char esc = *p++;
+            if (esc == '"') cp = '"';
+            else if (esc == '\\') cp = '\\';
+            else if (esc == '/') cp = '/';
+            else if (esc == 'b') cp = '\b';
+            else if (esc == 'f') cp = '\f';
+            else if (esc == 'n') cp = '\n';
+            else if (esc == 'r') cp = '\r';
+            else if (esc == 't') cp = '\t';
+            else if (esc == 'u') {
+                unsigned hi = 0;
+                if (!json_hex4(p, hi)) return 0;
+                if (hi >= 0xD800u && hi <= 0xDBFFu) {
+                    if (p[0] != '\\' || p[1] != 'u') return 0;
+                    p += 2;
+                    unsigned lo = 0;
+                    if (!json_hex4(p, lo) || lo < 0xDC00u || lo > 0xDFFFu) return 0;
+                    cp = 0x10000u + ((hi - 0xD800u) << 10) + (lo - 0xDC00u);
+                } else if (hi >= 0xDC00u && hi <= 0xDFFFu) {
+                    return 0;
+                } else {
+                    cp = hi;
+                }
+            } else {
+                return 0;
+            }
+            json_append_cp(out, cap, i, cp);
+        }
+        if (*p != '"') return 0;
+        out[i] = '\0';
+        return 1;
+    }
+    return 0;
+}
 void extract_json_array(const char *json, const char *key, char *dst, std::size_t cap) noexcept {
     dst[0] = '\0'; char pat[64]; std::snprintf(pat, sizeof(pat), "\"%s\":[", key);
     const char *p = std::strstr(json, pat); if (!p) return; p += std::strlen(pat);
@@ -1022,6 +1586,9 @@ void fetch_live() noexcept {
     g_live.audio_mode = json_find_int(buf, "mode", 0);
     g_live.out_port_type = json_find_int(buf, "out_port_type", 2);
     g_live.volume_pct = json_find_int(buf, "volume_pct", 100);
+    g_fx.rnnoise=json_find_int(buf,"rnnoise",g_fx.rnnoise?1:0)!=0;
+    g_fx.preview=json_find_int(buf,"fx_preview",g_fx.preview?1:0)!=0;
+    g_fx.gate_db=json_find_int(buf,"gate_db",g_fx.gate_db);
     g_live.mic_gain_pct = json_find_int(buf, "mic_gain_pct", 100);
     g_live.muted = json_find_int(buf, "muted", 0);
     g_live.deafened = json_find_int(buf, "deafened", 0);
@@ -1469,9 +2036,9 @@ int parse_messages_buf(const char *buf,MsgItem *out,int max_n) noexcept {
         if(!m.is_img && detail("\"stickerDetail\":","imageUrl",m.res_id,sizeof(m.res_id))) {
             m.is_img = 1; m.is_sticker = true;
         }
-        m.video=!m.is_img && detail("\"videoMessageDetail\":","ugcId",m.res_id,sizeof(m.res_id));
-        if(!m.is_img && detail("\"videoMessageDetail\":","resourceId",m.res_id,sizeof(m.res_id)))
-            m.resource_video=m.video=true;
+        // A missing second field clears json_find_str's destination. Stop at the first valid ID.
+        m.resource_video=!m.is_img && detail("\"videoMessageDetail\":","resourceId",m.res_id,sizeof(m.res_id));
+        m.video=m.resource_video || (!m.is_img && detail("\"videoMessageDetail\":","ugcId",m.res_id,sizeof(m.res_id)));
         if(!m.is_img && !m.video && m.body[0] && extract_youtube_id(m.body, m.yt_id)) {
             m.is_yt = true;
             std::snprintf(m.res_id, sizeof(m.res_id), "yt:%s", m.yt_id);
@@ -1538,6 +2105,7 @@ void cancel_media() noexcept {
 }
 int media_step(const char *path,std::size_t limit,std::uint8_t **data,std::size_t *len) noexcept {
     auto now=mono_ms();
+    if (!path || !*path || std::strlen(path)>=sizeof(active_media)) return -1;
     if(std::strcmp(active_media,path)) {
         cancel_media();
         std::snprintf(active_media,sizeof(active_media),"%s",path);
@@ -1706,7 +2274,7 @@ bool load_one_pending_thumb() noexcept {
         if(hrc<0) {
             char diag[64]="";
             plnk_media_diag(diag,sizeof(diag));
-            if(diag[0] && hrc==-1) std::snprintf(slot.err,sizeof(slot.err),"No se pudo descargar (%s)",diag);
+            if(diag[0] && hrc==-1) std::snprintf(slot.err,sizeof(slot.err),"No se pudo descargar (%.39s)",diag);
             else std::snprintf(slot.err,sizeof(slot.err),"%s",media_error_text(hrc));
             return true;
         }
@@ -2362,7 +2930,57 @@ void voice_action() noexcept {
     } else { g_tab=0; g_col=g_sel=0; fetch_parties(); show_toast("Elige un grupo para entrar"); }
 }
 void invite_friend_to_party(const char *aid) noexcept {
-    if (!current_session[0]) { show_toast("Entra primero en un grupo de voz"); return; }
+    if (!aid || !aid[0]) return;
+    if (!current_session[0]) {
+        /* Auto-start: if a 1-on-1 group with this friend already exists, start/join it;
+           otherwise create a new party and send the invite right away. */
+        show_toast("Iniciando grupo e invitando...");
+        flush_ui_now();
+        const char *fname = "";
+        for (int i = 0; i < g_friend_count; ++i) {
+            if (!std::strcmp(g_friends[i].id, aid)) { fname = g_friends[i].name; break; }
+        }
+        const GroupItem *solo = nullptr;
+        if (fname[0]) {
+            for (int i = 0; i < g_group_count; ++i) {
+                const auto &gr = g_groups[i];
+                if (gr.member_count > 0 && gr.member_count <= 2 &&
+                    (!std::strcmp(gr.name, fname) || std::strstr(gr.members_preview, fname) != nullptr)) {
+                    solo = &gr;
+                    break;
+                }
+            }
+        }
+        char b[256], r[512], sid[96]{};
+        bool created_with_group = false;
+        if (solo) {
+            int api = find_active_party_for(*solo);
+            if (api >= 0) {
+                enter_voice(g_parties[api].sid, true);
+                play_ui_chime();
+                return;
+            }
+            std::snprintf(b, sizeof(b), "{\"groupId\":\"%s\",\"groupName\":\"%s\"}", solo->gid, solo->name);
+            created_with_group = true;
+        } else {
+            std::snprintf(b, sizeof(b), "{\"invitee_account_id\":\"%s\"}", aid);
+        }
+        if (plnk_http_post("/api/psn/parties/create", b, r, sizeof(r)) != 0 ||
+            !json_find_str(r, "sessionId", sid, sizeof(sid)) || !sid[0]) {
+            show_toast("No se pudo iniciar el grupo");
+            return;
+        }
+        if (created_with_group) {
+            /* Also ensure direct invite to this friend succeeds */
+            char ib[256], ir[128];
+            std::snprintf(ib, sizeof(ib), "{\"sessionId\":\"%s\",\"accountId\":\"%s\"}", sid, aid);
+            (void)plnk_http_post("/api/psn/parties/invite", ib, ir, sizeof(ir));
+        }
+        enter_voice(sid, false);
+        play_ui_chime();
+        show_toast("Grupo iniciado e invitación enviada");
+        return;
+    }
     char b[256], r[128]; std::snprintf(b, sizeof(b), "{\"sessionId\":\"%s\",\"accountId\":\"%s\"}", current_session, aid);
     if (plnk_http_post("/api/psn/parties/invite", b, r, sizeof(r)) == 0) { play_ui_chime(); show_toast("Invitación enviada"); }
     else show_toast("Error al invitar");
@@ -2452,6 +3070,33 @@ void submit_osk() noexcept {
         g_osk_buf[0]=0;
         return;
     }
+    if (mode == 5) {
+        if (g_osk_buf[0]) {
+            char b[160], r[128], escaped[64];
+            if (factory_name(g_osk_buf) || !g_osk_buf[std::strspn(g_osk_buf," ")] ||
+                !escape_chat_text(g_osk_buf,escaped,sizeof(escaped))) {
+                g_osk_mode = 5;
+                show_toast("Elige otro nombre para el perfil");
+                return;
+            }
+            // The service snapshots the current DSP parameters, including reverb.
+            std::snprintf(b, sizeof(b), "{\"name\":\"%s\",\"enabled\":1}", escaped);
+            if (plnk_http_post("/api/fx/profile/save", b, r, sizeof(r)) || !std::strstr(r,"\"ok\":true")) {
+                g_osk_mode = 5;
+                show_toast("No se pudo guardar el perfil (máximo 16)");
+                return;
+            }
+            g_fx.personal = true;
+            bool found = false;
+            if (fetch_fx_state()) {
+                for (int i=0; i<g_fx.profile_count; ++i)
+                    if (!std::strcmp(g_fx.profiles[i],g_fx.name)) { g_fx.profile_page=i/8; found=true; break; }
+            }
+            show_toast(found ? "Perfil guardado en Mis perfiles" : "Guardado. Actualiza Mis perfiles");
+        }
+        g_osk_buf[0] = 0;
+        return;
+    }
     if (!g_osk_buf[0]) return;
     char b[1024], r[512];
     if (mode == 1 && g_cur_chat >= 0 && g_cur_chat < g_vis_group_count) {
@@ -2539,33 +3184,289 @@ void adjust_peer(int i,int delta) noexcept {
         }
     }
 }
-void render_spectrum_only() noexcept {
-    const auto th = studio::theme();
-    const RGB ac = (th.c1.r == 0 && th.c1.g == 0 && th.c1.b == 0) ? hex(0x64748Bu) : th.c1;
-    const RGB ac2 = (th.c2.r == 0 && th.c2.g == 0 && th.c2.b == 0) ? hex(0x1E293Bu) : th.c2;
-    const RGB txt = hex(0xFFFFFFu);
-    fill_round_rect(88, 488, 1744, 16, 8, hex(0x0B1328u), 255); stroke_round_rect(88, 488, 1744, 16, 8, 1, hex(0xFFFFFFu), 36);
-    int volume=g_live.volume_pct<0?0:g_live.volume_pct>200?200:g_live.volume_pct;
-    int vw=(volume>100?100:volume)*1744/100;
-    if(vw) fill_grad_h(88,488,vw,16,vw<16?0:8,ac,ac2,255);
-    if(volume>100) fill_grad_h(88,488,(volume-100)*1744/100,16,8,hex(0xffc457u),hex(0xff625eu),255);
-    fill_round_rect(88, 532, 610, 314, 16, hex(0x091024u), 245); stroke_round_rect(88, 532, 610, 314, 16, 1, hex(0xFFFFFFu), 42);
-    draw_ttf(114,554,"Entrada del micrófono",21,txt,true);
-    int peak=g_live.mic_peak;
-    if(peak<0)peak=0;
-    if(peak>32767)peak=32767;
-    char level[24]; std::snprintf(level,sizeof(level),"Pico   %d%%",peak*100/32767);
-    draw_ttf(510,554,level,21,txt,true);
-    for (int b = 0; b < 16; ++b) {
-        int raw = g_live.bands[b]<0?0:g_live.bands[b]>100?100:g_live.bands[b], boost = 100 + b * 6; if (b >= 4 && b <= 10) boost += 30;
-        int pct = (raw * boost) / 100; if (pct < 3) pct = 3; if (pct > 100) pct = 100;
-        int bh = (pct * 218) / 100;
-        int bx=120+b*35, by=711-bh/2;
-        fill_round_rect(bx-4,by-4,28,bh+8,8,ac,16);
-        fill_bar_v(bx,by,20,bh,ac,ac2,245);
-        fill_rect_a(bx,by,20,2,txt,135);
-        
+bool fetch_fx_state() noexcept {
+    static char st[16384];
+    st[0] = 0;
+    if (plnk_http_get("/api/fx/state", st, sizeof(st))) return false;
+    const char *presets = std::strstr(st, "\"presets\":[");
+    const char *sounds = std::strstr(st, "\"sounds\":[");
+    if (!presets || !sounds || presets >= sounds || !std::strstr(sounds, "]}")) return false;
+    g_fx.profile_count = 0;
+    while (g_fx.profile_count < 16) {
+        const char *start = std::strchr(presets, '{');
+        if (!start || start >= sounds) break;
+        const char *end = std::strchr(start, '}');
+        if (!end || end >= sounds) break;
+        presets = end + 1;
+        char item[384];
+        auto len = static_cast<std::size_t>(presets - start);
+        if (len >= sizeof(item)) continue;
+        std::memcpy(item, start, len); item[len] = 0;
+        if (json_find_int(item, "custom", 0) &&
+            json_find_str(item,"name",g_fx.profiles[g_fx.profile_count],32))
+            ++g_fx.profile_count;
     }
+    if (g_fx.profile_page >= page_count(g_fx.profile_count,8)) g_fx.profile_page = 0;
+    g_fx.enabled = json_find_int(st, "enabled", 0) != 0;
+    g_fx.rnnoise=json_find_int(st,"rnnoise",0)!=0;
+    g_fx.preview = json_find_int(st, "preview", 0) != 0;
+    g_fx.gate_db=json_find_int(st,"gate_db",-42);
+    g_fx.sb_vol = json_find_int(st, "sb_vol", 85);
+    g_fx.sb_monitor = json_find_int(st, "sb_monitor", 1) != 0;
+    g_fx.pitch = json_find_int(st, "pitch", 0);
+    g_fx.robot_hz = json_find_int(st, "robot_hz", 0);
+    g_fx.robot_mix = json_find_int(st, "robot_mix", 0);
+    g_fx.radio = json_find_int(st, "radio", 0);
+    g_fx.echo_ms = json_find_int(st, "echo_ms", 120);
+    g_fx.echo_mix = json_find_int(st, "echo_mix", 0);
+    g_fx.drive = json_find_int(st, "drive", 0);
+    g_fx.reverb = json_find_int(st, "reverb", 0);
+    (void)json_find_str(st, "name", g_fx.name, sizeof(g_fx.name));
+    g_fx.sound_count = 0;
+    const char *sp = std::strstr(st, "\"sounds\":[");
+    if (sp) {
+        sp += 10;
+        while (g_fx.sound_count < 48) {
+            const char *o1 = std::strchr(sp, '{');
+            if (!o1) break;
+            const char *o2 = std::strchr(o1, '}');
+            if (!o2) break;
+            char seg[256];
+            std::size_t sl = static_cast<std::size_t>(o2 - o1 + 1);
+            if (sl >= sizeof(seg)) sl = sizeof(seg) - 1;
+            std::memcpy(seg, o1, sl); seg[sl] = '\0';
+            auto &it = g_fx.sounds[g_fx.sound_count];
+            if (json_find_str(seg, "id", it.id, sizeof(it.id)) && json_find_str(seg, "label", it.label, sizeof(it.label))) {
+                it.custom = json_find_int(seg, "custom", 0) != 0;
+                g_fx.sound_count++;
+            }
+            sp = o2 + 1;
+        }
+    }
+    if (g_fx.sound_page >= page_count(g_fx.sound_count,12)) g_fx.sound_page = 0;
+    return true;
+}
+void ota_push_note_line(const char *s, int len) noexcept {
+    if (g_upd_line_count >= kUpdMaxNoteLines) return;
+    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '\r')) --len;
+    while (len > 0 && (*s == ' ' || *s == '\t')) { ++s; --len; }
+    if (len > kUpdNoteLineLen - 1) len = kUpdNoteLineLen - 1;
+    if (len > 0) std::memcpy(g_upd_lines[g_upd_line_count], s, static_cast<std::size_t>(len));
+    g_upd_lines[g_upd_line_count][len] = '\0';
+    ++g_upd_line_count;
+}
+void ota_wrap_note_line(const char *line, int len) noexcept {
+    if (len <= 0) { ota_push_note_line("", 0); return; }
+    const char *p = line;
+    const char *end = line + len;
+    while (p < end && g_upd_line_count < kUpdMaxNoteLines) {
+        while (p < end && (*p == ' ' || *p == '\t')) ++p;
+        if (p >= end) break;
+        const char *q = p;
+        int width = 0;
+        const char *fit_end = p;
+        const char *space_end = nullptr;
+        while (q < end) {
+            const char *cp_start = q;
+            int cp = utf8_next(q);
+            if (!cp) { q = cp_start + 1; continue; }
+            const CachedGlyph *g = get_glyph(cp, 19, 0);
+            int adv = g ? g->adv : 0;
+            if (width + adv > 920 && fit_end > p) break;
+            width += adv;
+            fit_end = q;
+            if (cp == ' ' || cp == '\t') space_end = q;
+        }
+        const char *brk = fit_end;
+        if (q < end && space_end && space_end > p && space_end <= fit_end) brk = space_end;
+        if (brk <= p) brk = (q > p) ? q : end;
+        ota_push_note_line(p, static_cast<int>(brk - p));
+        p = brk;
+    }
+}
+void ota_build_notes_from(const char *p, const char *limit) noexcept {
+    while (p < limit && g_upd_line_count < kUpdMaxNoteLines) {
+        const char *line_start = p;
+        const char *line_end = p;
+        while (line_end < limit && *line_end != '\n') ++line_end;
+        const char *next = (line_end < limit && *line_end == '\n') ? line_end + 1 : line_end;
+        if (line_end > line_start && line_end[-1] == '\r') --line_end;
+        ota_wrap_note_line(line_start, static_cast<int>(line_end - line_start));
+        p = next;
+    }
+}
+void ota_build_note_lines() noexcept {
+    g_upd_line_count = 0;
+    g_upd_scroll = 0;
+    g_upd_lines_lang = g_lang;
+    const char *notes_end = g_upd_notes + std::strlen(g_upd_notes);
+    const char *start = nullptr;
+    const char *end = nullptr;
+    if (ota_find_lang_section(g_upd_notes, kLangCodes[g_lang], &start, &end)) {
+        ota_build_notes_from(start, end);
+        if (g_upd_line_count == 0) {
+            /* Selected language section is empty: show the full notes instead. */
+            g_upd_line_count = 0;
+            ota_build_notes_from(g_upd_notes, notes_end);
+        }
+    } else {
+        ota_build_notes_from(g_upd_notes, notes_end);
+    }
+}
+static void apply_update_check_result(const UpdCheckResult &r, bool show_result) noexcept {
+    if (!r.ok) {
+        if (show_result) show_toast("Sin conexión con GitHub");
+        return;
+    }
+    g_upd_checked = true;
+    g_upd_avail = r.avail;
+    g_upd_can_ota = r.can_ota;
+    g_upd_phase = r.phase;
+    std::snprintf(g_upd_latest, sizeof(g_upd_latest), "%s", r.latest);
+    std::snprintf(g_upd_err, sizeof(g_upd_err), "%s", r.err);
+    std::snprintf(g_upd_notes, sizeof(g_upd_notes), "%s", r.notes);
+    if (g_upd_phase == 3) g_upd_exit_now = true;
+    if (g_upd_phase == -1 || g_upd_phase == 0) g_upd_install_armed = false;
+    ota_build_note_lines();
+    if (g_upd_avail) {
+        if (show_result) {
+            g_upd_modal = true;
+            g_upd_modal_btn = 0;
+        } else {
+            /* Notify only; never force install. User chooses from the notice. */
+            push_inapp_notif(1, "Hay una nueva actualización", "open_update", "update", true);
+        }
+    } else if (show_result) {
+        char msg[64];
+        std::snprintf(msg, sizeof(msg), "Actualizado (%s)", kAppVersion);
+        show_toast(msg);
+    }
+}
+
+/* Non-blocking <1 ms poll against daemon's async update checker (ZERO pthreads in BigApp!) */
+static bool poll_github_update_async(bool force, bool show_result) noexcept {
+    static char s_rep[65536];
+    static UpdCheckResult s_tmp{};
+    if (!g_live.daemon_ok) {
+        g_upd_poll_pending = false;
+        if (show_result) show_toast("Sin conexión con GitHub");
+        return false;
+    }
+    s_rep[0] = '\0';
+    const char *path = force ? "/api/update/check?async=1&force=1" : "/api/update/check?async=1";
+    if (plnk_http_get(path, s_rep, sizeof(s_rep)) != 0) {
+        g_upd_poll_pending = false;
+        if (show_result) show_toast("Sin conexión con GitHub");
+        return false;
+    }
+    if (json_find_int(s_rep, "checking", 0) != 0) {
+        g_upd_poll_pending = true;
+        g_upd_poll_show = g_upd_poll_show || show_result;
+        g_upd_poll_next_ms = mono_ms() + 500ULL;
+        return false;
+    }
+    g_upd_poll_pending = false;
+    const bool show = g_upd_poll_show || show_result;
+    g_upd_poll_show = false;
+    std::memset(&s_tmp, 0, sizeof(s_tmp));
+    if (std::strstr(s_rep, "\"ok\":true")) {
+        s_tmp.ok = true;
+        s_tmp.avail = json_find_int(s_rep, "update_available", 0) != 0;
+        s_tmp.can_ota = json_find_int(s_rep, "can_ota", 0) != 0;
+        s_tmp.phase = json_find_int(s_rep, "phase", 0);
+        (void)json_find_str(s_rep, "latest", s_tmp.latest, sizeof(s_tmp.latest));
+        (void)json_find_str(s_rep, "err", s_tmp.err, sizeof(s_tmp.err));
+        (void)json_find_str(s_rep, "notes", s_tmp.notes, sizeof(s_tmp.notes));
+    } else {
+        s_tmp.ok = false;
+    }
+    apply_update_check_result(s_tmp, show);
+    return true;
+}
+
+static void request_github_update_check(bool force, bool show_result) noexcept {
+    if (!g_live.daemon_ok) {
+        if (show_result) show_toast("Sin conexión con GitHub");
+        return;
+    }
+    if (show_result) g_upd_poll_show = true;
+    (void)poll_github_update_async(force, show_result);
+}
+
+void start_ota_install() noexcept {
+    if (!g_live.daemon_ok || g_upd_phase == 1 || g_upd_phase == 3) return;
+    char rep[256]{};
+    if (plnk_http_post("/api/update/install", "{}", rep, sizeof(rep)) == 0) {
+        int ph = json_find_int(rep, "phase", 1);
+        if (ph < 1 || ph > 3) ph = 1;
+        g_upd_phase = ph;
+        g_upd_err[0] = '\0';
+        g_upd_install_armed = true;
+        if (ph == 3) g_upd_exit_now = true;
+    } else {
+        char svc_err[128]{};
+        if (json_find_str(rep, "error", svc_err, sizeof(svc_err)) && svc_err[0]) {
+            std::snprintf(g_upd_err, sizeof(g_upd_err), "%s", svc_err);
+        } else {
+            std::snprintf(g_upd_err, sizeof(g_upd_err), "No se pudo conectar con el servicio");
+        }
+        g_upd_phase = -1;
+        g_upd_install_armed = false;
+    }
+}
+void poll_ota_status() noexcept {
+    if (!g_live.daemon_ok) return;
+    static int s_status_fail = 0;
+    if (g_upd_phase == 1) {
+        char rep[512]{};
+        if (plnk_http_get("/api/update/status", rep, sizeof(rep)) != 0) {
+            if (++s_status_fail >= 8) {
+                s_status_fail = 0;
+                g_upd_phase = -1;
+                g_upd_install_armed = false;
+                std::snprintf(g_upd_err, sizeof(g_upd_err), "No se pudo conectar con el servicio");
+            }
+            return;
+        }
+        s_status_fail = 0;
+        int ph = json_find_int(rep, "phase", g_upd_phase);
+        char err[128]{};
+        if (json_find_str(rep, "err", err, sizeof(err)) && err[0]) {
+            std::snprintf(g_upd_err, sizeof(g_upd_err), "%s", err);
+        } else if (ph != -1) {
+            g_upd_err[0] = '\0';
+        }
+        g_upd_phase = ph;
+        if (g_upd_phase == -1 || g_upd_phase == 0) g_upd_install_armed = false;
+    }
+    if (g_upd_phase == 2 && g_upd_install_armed) {
+        char rep[256]{};
+        if (plnk_http_post("/api/update/apply", "{}", rep, sizeof(rep)) == 0) {
+            g_upd_phase = 3;
+            g_upd_err[0] = '\0';
+            g_upd_exit_now = true;
+        } else {
+            char svc_err[128]{};
+            if (json_find_str(rep, "error", svc_err, sizeof(svc_err)) && svc_err[0]) {
+                std::snprintf(g_upd_err, sizeof(g_upd_err), "%s", svc_err);
+            } else {
+                std::snprintf(g_upd_err, sizeof(g_upd_err), "No se pudo iniciar la instalación.");
+            }
+            g_upd_phase = -1;
+            g_upd_install_armed = false;
+        }
+    }
+}
+void render_spectrum_only() noexcept {
+    /* Never draw over any active modal! */
+    if (g_osk_mode != 0 || studio::open || g_profile_idx >= 0 || g_confirm_group_idx >= 0 || g_confirm_logout || g_upd_modal) return;
+    /* Compact inline microphone meter inside the Cockpit top bar (x=412, y=148, w=132, h=14) */
+    const RGB ok = hex(0x22C55Eu), err = hex(0xF43F5Eu);
+    fill_round_rect(412, 148, 132, 14, 7, hex(0x16223Cu), 255);
+    int peak = g_live.mic_peak < 0 ? 0 : g_live.mic_peak > 32767 ? 32767 : g_live.mic_peak;
+    int fill_w = (g_live.muted || g_live.hw_muted) ? 0 : (peak * 132) / 14000;
+    if (fill_w > 132) fill_w = 132;
+    if (fill_w > 4) fill_round_rect(412, 148, fill_w, 14, 7, (fill_w > 110) ? err : ok, 255);
 }
 
 const char *voice_label() noexcept {
@@ -2582,23 +3483,28 @@ const char *voice_label() noexcept {
     }
 }
 struct SettingsTarget { int x,y,w,h; };
+constexpr SettingsTarget group_filters[]={{84,643,208,36},{304,643,332,36},{648,643,52,36},{712,643,52,36}};
+constexpr SettingsTarget settings_filters[]={{88,911,246,36},{346,911,432,36},{790,911,56,36},{858,911,58,36}};
 constexpr SettingsTarget controls[]={
     {88,602,90,36},{190,602,90,36},{292,602,90,36},{394,602,90,36},{496,602,90,36},
     {88,684,240,38},{340,684,240,38},{592,684,240,38},
     {88,768,210,40},{310,768,166,40},{488,768,212,40},{712,768,204,40},
     {88,864,110,40},{212,864,110,40},{340,864,200,40},{552,864,200,40},
-    {1000,774,210,46},{1226,774,210,46},{1452,774,180,46}
+    settings_filters[0],settings_filters[1],settings_filters[2],settings_filters[3],
+    {1000,774,210,46},{1226,774,210,46},{1452,774,180,46},{1646,774,190,46}
 };
+constexpr int setting_count=8+sizeof(controls)/sizeof(controls[0]);
+constexpr int logout_index=setting_count-2;
 int setting_move(int sel,int dx,int dy) noexcept {
-    constexpr int first[]={0,4,8,13,16,20,24,27};
-    auto allowed=[&](int v){ return v!=26; }; // logout excluded from D-pad
-    if(sel<0 || sel>26 || !allowed(sel)) sel=0;
+    constexpr int first[]={0,4,8,13,16,20,24,28,setting_count};
+    auto allowed=[&](int v){ return v!=logout_index; }; // logout excluded from D-pad
+    if(sel<0 || sel>=setting_count || !allowed(sel)) sel=0;
     for(int tries=0;tries<32;++tries){
-        int row=0; while(row<6 && sel>=first[row+1]) ++row;
+        int row=0; while(row<7 && sel>=first[row+1]) ++row;
         int count=first[row+1]-first[row], col=sel-first[row];
         if(dx) sel=first[row]+(col+count+dx)%count;
         else {
-            row=(row+7+dy)%7;
+            row=(row+8+dy)%8;
             int width=first[row+1]-first[row];
             sel=first[row]+(col<width?col:width-1);
         }
@@ -2630,7 +3536,6 @@ bool local_account() noexcept {
 #endif
 }
 #include "wave.hpp"
-#include "studio_ui.hpp"
 #ifdef PLNK_EMBEDDED
 int draw_mobile_qr(int x,int y,int scale) {
     constexpr int version=5;
@@ -2653,6 +3558,66 @@ int draw_mobile_qr(int x,int y,int scale) {
     return side;
 }
 #endif
+// Group controls occupy the full top row. Use the footer for the newest
+// notification and give actionable invitations priority over confirmations.
+int group_notice(std::uint64_t now) noexcept {
+    int newest=-1;
+    for (int i=0;i<kMaxUiNotifs;++i) {
+        const auto &u=g_ui_notifs[i];
+        if (!u.active || now>=u.born_ms+u.dur_ms) continue;
+        if (u.action[0] && u.target[0]) return i;
+        if (newest<0) newest=i;
+    }
+    return newest;
+}
+FocusRect notice_bounds(int row) noexcept {
+    if (g_tab==2) return {kW-52-506,972,506,84};
+    // Keep all three notifications inside the title band, above the controls.
+    return {kW-56-440-row*452,104,440,80};
+}
+void draw_filters(bool group, RGB ac, RGB txt, RGB dim, RGB green, RGB ok) noexcept {
+    const auto *boxes=group?group_filters:settings_filters;
+    char gate[80];
+    if (g_fx.gate_db) std::snprintf(gate,sizeof(gate),"%s  %d dB",tr_ui("Puerta de ruido"),g_fx.gate_db);
+    else std::snprintf(gate,sizeof(gate),"%s  OFF",tr_ui("Puerta de ruido"));
+    const char *names[]={g_fx.rnnoise?"RNNoise  ON":"RNNoise  OFF",gate,"-","+"};
+    for (int i=0;i<4;i++) {
+        const auto &b=boxes[i];
+        bool active=i==0?g_fx.rnnoise:i==1 && g_fx.gate_db;
+        draw_btn_box(b.x,b.y,b.w,b.h,names[i],active?green:hex(0x1B2742u),active?ok:i<2?dim:ac,txt);
+        if(group) add_c_target(b.x,b.y,b.w,b.h);
+    }
+}
+bool set_fx_control(const char *key,int value) noexcept {
+    char body[64],reply[128];
+    std::snprintf(body,sizeof(body),"{\"%s\":%d}",key,value);
+    return !plnk_http_post("/api/fx/params",body,reply,sizeof(reply)) && fetch_fx_state();
+}
+void toggle_mic_preview() noexcept {
+    const bool next=!g_fx.preview;
+    if (!set_fx_control("preview",next) || g_fx.preview!=next)
+        show_toast("No se pudo cambiar la escucha");
+    else if (next && (g_live.muted || g_live.hw_muted)) show_toast("Micrófono silenciado");
+}
+bool filter_click(int mx,int my,bool group) noexcept {
+    const auto *boxes=group?group_filters:settings_filters;
+    for (int i=0;i<4;++i) {
+        const auto &b=boxes[i];
+        if (mx<b.x || mx>=b.x+b.w || my<b.y || my>=b.y+b.h) continue;
+        if (i==0) {
+            const bool next=!g_fx.rnnoise;
+            if (!set_fx_control("rnnoise",next) || g_fx.rnnoise!=next) show_toast("RNNoise no disponible");
+        } else {
+            if (g_fx.gate_db) g_fx.last_gate=g_fx.gate_db;
+            const int db=i==1 ? (g_fx.gate_db?0:g_fx.last_gate) : next_gate(g_fx.gate_db,i==2?-1:1);
+            if (db!=g_fx.gate_db && (!set_fx_control("gate_db",db) || g_fx.gate_db!=db))
+                show_toast("No se pudo ajustar la puerta");
+        }
+        return true;
+    }
+    return false;
+}
+#include "studio_ui.hpp"
 void render_ui() noexcept {
     ribbon::ready=false;
     photo_count=0;
@@ -2703,16 +3668,60 @@ void render_ui() noexcept {
             neon_rim(x,32,144,54,27,ac,ac2,vice_city()?175:255);
 
         }
-        if(!g_show_cursor && g_header_focus==i) stroke_round_rect(x-3,29,150,60,30,2,txt,245);
+        if(!g_show_cursor && g_header_focus==i) draw_focus_ring(x,32,144,54,27,ac);
         draw_ttf(x+(144-measure_ttf(name,25,true))/2,46,name,25,g_tab==i?(vice_city()?hex(0x171b2bu):txt):mut,true);
     }
     bool muted=g_live.muted || g_live.hw_muted;
     draw_btn_box(1140,41,128,36,muted?"Micro off":"Micrófono",muted?hex(0x591e30u):hex(0x1b2742u),dim,txt);
     draw_btn_box(1278,41,128,36,g_live.deafened?"Sin audio":"Audio",g_live.deafened?hex(0x591e30u):hex(0x1b2742u),dim,txt);
-    if(!g_show_cursor && g_header_focus==4) stroke_round_rect(1136,37,136,44,10,2,txt,245);
-    if(!g_show_cursor && g_header_focus==5) stroke_round_rect(1274,37,136,44,10,2,txt,245);
+    if(!g_show_cursor && g_header_focus==4) draw_focus_ring(1140,41,128,36,10,ac);
+    if(!g_show_cursor && g_header_focus==5) draw_focus_ring(1278,41,128,36,10,ac);
     auto user=g_live.daemon_ok && g_live.logged_in && g_live.online_id[0]?g_live.online_id:"Sin sesión";
     int name_w=measure_ttf(user,24,true); if(name_w>334)name_w=334;
+    const int avatar_left = g_live.logged_in ? (1802 - name_w) : (1838 - name_w);
+    if (g_live.daemon_ok) {
+        const int box_sz = 38;
+        int bx = avatar_left - box_sz - 14;
+        if (bx < 1418) bx = 1418;
+        const int by = 40;
+        g_upd_btn_x = bx;
+        g_upd_btn_w = box_sz;
+        if (g_upd_avail) {
+            const RGB y_glow = hex(0xFACC15u), y_bright = hex(0xFEF08Au), y_bg = hex(0x3B2B07u);
+            neon_rim(bx, by, box_sz, box_sz, 11, y_glow, y_bright, 220);
+            fill_round_rect(bx, by, box_sz, box_sz, 11, y_bg, 245);
+            stroke_round_rect(bx, by, box_sz, box_sz, 11, 2, y_glow, 255);
+            draw_download_icon(bx + box_sz / 2, by + box_sz / 2, y_bright);
+            /* Glowing notification dot at top-right corner */
+            fill_circle(bx + box_sz - 3, by + 3, 6, y_glow, 255);
+            fill_circle(bx + box_sz - 3, by + 3, 3, hex(0xFFFFFFu), 240);
+
+            /* Non-overlapping notification text pill to the left of the download icon */
+            const int avail_w = bx - 1418 - 10;
+            const char *ulbl = "Nueva actualización";
+            int lw = measure_ttf(ulbl, 15, true);
+            if (lw + 32 > avail_w) { ulbl = "Actualización"; lw = measure_ttf(ulbl, 15, true); }
+            if (lw + 30 <= avail_w) {
+                const int pw = lw + 30, ph = 30;
+                const int px = bx - pw - 10, py = 44;
+                fill_round_rect(px, py, pw, ph, 15, y_bg, 238);
+                stroke_round_rect(px, py, pw, ph, 15, 1, y_glow, 230);
+                fill_circle(px + 12, py + ph / 2, 4, y_glow, 255);
+                draw_ttf(px + 22, py + 7, ulbl, 15, y_bright, true, lw + 4);
+                g_upd_btn_x = px;
+                g_upd_btn_w = (bx + box_sz) - px;
+            }
+        } else {
+            fill_round_rect(bx, by, box_sz, box_sz, 11, hex(0x162036u), 220);
+            stroke_round_rect(bx, by, box_sz, box_sz, 11, 1, hex(0x475569u), 150);
+            draw_download_icon(bx + box_sz / 2, by + box_sz / 2, hex(0x64748Bu));
+        }
+        if (!g_show_cursor && g_header_focus == 6 && g_upd_btn_w > 0) {
+            draw_focus_ring(g_upd_btn_x, by, g_upd_btn_w, box_sz, 12, g_upd_avail ? hex(0xFACC15u) : ac);
+        }
+    } else {
+        g_upd_btn_x = 0; g_upd_btn_w = 0;
+    }
     if(g_live.logged_in) {
         const int ax=1802-name_w;
         portrait(user,ax,39,40,g_live.account_id[0]?g_live.account_id:nullptr);
@@ -2722,8 +3731,9 @@ void render_ui() noexcept {
     }
     draw_ttf(1856-name_w,46,user,24,txt,true,334);
     const char *titles[]={"Centro social","Mensajes","Sala de voz","Preferencias"};
-    draw_ttf(60,108,titles[g_tab],50,txt,true);
-    if (!g_toast_msg[0] || mono_ms()>=g_toast_until) {
+    const bool compact_group = g_tab == 2 && g_live.daemon_ok;
+    if (!compact_group) draw_ttf(60,108,titles[g_tab],50,txt,true);
+    if (!compact_group && !active_ui_notif_count(mono_ms())) {
         auto state=!g_live.daemon_ok?"Sin servicio":g_pad_ok?voice_label():"Mando desconectado";
         int x=1856-measure_ttf(state,22,true);
 
@@ -3066,213 +4076,254 @@ void render_ui() noexcept {
             draw_ps_btn(1800,915,'X');
         }
     } else if (g_tab == 2) {
-        draw_card(56, 188, kW - 112, 772, ac, ac2, true);
-        draw_ttf(88, 224, current_session[0] ? "Chat de voz  ·  En grupo" : "Chat de voz", 30, txt, true);
-        auto *stream=selected_stream();
-        int cur_streams = 0;
-        for (int pi = 0; pi < g_party_count; ++pi)
-            if (current_session[0] && !std::strcmp(g_parties[pi].sid, current_session)) { cur_streams = g_parties[pi].count; break; }
-        if (current_session[0]) draw_btn_box(796,216,188,44,"Salir del grupo",hex(0x45141Cu),err,txt);
-        draw_btn_box(1000,216,160,44,"Actualizar",hex(0x1B2742u),dim,txt);
-        draw_btn_box(1176,216,180,44,"Siguiente",
-                     cur_streams > 1 ? hex(0x1B2742u) : hex(0x121928u),
-                     cur_streams > 1 ? dim : hex(0x2B364Du),
-                     cur_streams > 1 ? txt : hex(0x5B6982u));
-        char watch[112];
-        if (stream) std::snprintf(watch,sizeof(watch),"%s comparte · Pulsa para ver",stream->name);
-        else std::snprintf(watch,sizeof(watch),"Nadie comparte pantalla");
-        draw_btn_box(1372,216,460,44,watch,
-                     stream ? green : hex(0x121928u),
-                     stream ? ok : hex(0x2B364Du),
-                     stream ? txt : hex(0x5B6982u));
-        if(!g_show_cursor && g_header_focus<0) {
-            if(g_gfocus==4) stroke_round_rect(996,212,168,52,10,2,txt,245);
-            if(g_gfocus==5) stroke_round_rect(1172,212,188,52,10,2,txt,245);
-            if(g_gfocus==6) stroke_round_rect(1368,212,468,52,10,2,txt,245);
-            if(g_gfocus==9 && current_session[0]) stroke_round_rect(792,212,196,52,10,2,err,245);
+        static bool s_fx_loaded = false;
+        static std::uint64_t retry_fx = 0;
+        if (!s_fx_loaded && g_live.daemon_ok && mono_ms()>=retry_fx) {
+            s_fx_loaded=fetch_fx_state();
+            retry_fx=mono_ms()+5000;
         }
-        const char *ms = g_live.voice_state==3 && g_live.audio_mode!=2 ? "Sin audio de grupo" : g_live.audio_mode == 0 ? "En espera" : g_live.audio_mode == 1 ? "Eco local" : "Puente PSN";
-        const char *os = audio_output_name(selected_audio_output());
-        const bool no_rx_warn = g_live.voice_state == 3 && !g_live.rx_decoded &&
-            (!g_live.can_receive_voice || g_live.rx_rtp || g_live.tx_pkts + g_live.tx_errors >= 400);
-        const char *vs = g_live.voice_state==3 ? "Desconectar" : current_session[0] ? "Reconectar" : "Buscar grupo";
-        struct M { const char *l; const char *v; RGB c; };
-        const M m4[4] = {{"Modo de audio", ms, ac}, {"Salida de voz", os, txt},
-                         {"Micrófono", (g_live.muted || g_live.hw_muted) ? "Silenciado" : !g_live.in_rate ? "En espera" : "Activo", (g_live.muted || g_live.hw_muted) ? err : ok},
-                         {voice_label(), vs, (g_live.voice_state == 3 && !no_rx_warn) ? ok : (g_live.voice_state == 4 || no_rx_warn) ? err : mut}};
-        for (int i = 0; i < 4; ++i) {
-            int x = 88 + i * 444; bool foc = (!g_show_cursor && g_gfocus == i);
-            fill_round_rect(x, 292, 420, 120, 16, foc ? hex(0x213256u) : hex(0x141F36u), 235);
-            if(vice_city()) {
-                stroke_round_rect(x,292,420,120,16,foc?2:1,txt,foc?235:46);
-                fill_grad_h(x+20,292,380,2,1,ac,ac2,220);
-            } else neon_rim(x,292,420,120,16,ac,ac2,foc?255:72);
-            draw_ttf(x + 28, 316, m4[i].l, 16, dim, false); draw_ttf(x + 28, 350, m4[i].v, 26, m4[i].c, true);
-        }
-        char info[128]; std::snprintf(info,sizeof(info),"Voz %d%%  ·  Micro %d%%",g_live.volume_pct,g_live.mic_gain_pct);
-        draw_ttf(92,440,info,22,txt,true);
-        const char *call_line = "El nivel del micrófono es local. No estás en una llamada.";
-        RGB call_col = dim;
-        if (g_live.voice_state == 4) { call_line = g_voice_err[0] ? g_voice_err : "Error de conexión de voz (STUN/DTLS)"; call_col = err; }
-        else if (current_session[0] && g_live.voice_state == 0 && (g_voice_err[0] || g_live.psn_diag[0])) {
-            call_line = g_voice_err[0] ? g_voice_err : g_live.psn_diag; call_col = err;
-        }
-        else if (g_live.voice_state == 1) { call_line = "Conectando con el servidor de voz…"; call_col = ac; }
-        else if (g_live.voice_state == 2) { call_line = "Estableciendo el canal de audio…"; call_col = ac; }
-        else if (g_live.voice_state == 3 && g_live.tx_errors && !g_live.tx_pkts) {
-            call_line = "Error al enviar voz desde la consola."; call_col = err;
-        }
-        else if (g_live.voice_state == 3 && !g_live.can_receive_voice) {
-            call_line = "La sesión aún no ofrece una pista de voz entrante."; call_col = err;
-        } else if (no_rx_warn) {
-            call_line = g_live.rx_rtp ? "Llegan paquetes, pero no se ha decodificado voz." : "No llegan paquetes de voz.";
-            call_col = err;
-        }
-        else if (g_live.voice_state == 3 && g_live.audio_mode == 2) { call_line = (g_live.rx_decoded > 0) ? "Audio entrante decodificado" : "Conectando pista de voz..."; call_col = (g_live.rx_decoded > 0) ? ok : ac; }
-        else if (g_live.voice_state == 3) { call_line = "Reconecta la voz para activar el audio del grupo"; call_col = ac; }
-        draw_ttf(416,442,call_line,18,call_col,no_rx_warn || g_live.voice_state==4,956);
-        draw_btn_box(1396, 434, 104, 36, "Micro -", hex(0x1B2742u), ac, txt);
-        draw_btn_box(1510, 434, 104, 36, "Micro +", hex(0x1B2742u), ac, txt);
-        draw_btn_box(1636, 434, 90, 36, "Vol -", hex(0x1B2742u), hex(0xFFFFFFu), txt);
-        draw_btn_box(1736, 434, 96, 36, "Vol +", hex(0x1B2742u), hex(0xFFFFFFu), txt);
-        if(!g_show_cursor && g_header_focus<0) {
-            if(g_gfocus==10) stroke_round_rect(1392,430,112,44,10,2,txt,245);
-            if(g_gfocus==11) stroke_round_rect(1506,430,112,44,10,2,txt,245);
-            if(g_gfocus==7) stroke_round_rect(1632,430,98,44,10,2,txt,245);
-            if(g_gfocus==8) stroke_round_rect(1732,430,104,44,10,2,txt,245);
-        }
+
+        /* 1. Compact single-row top control bar (replaces 4 giant cards + giant spectrum!) */
+        g_c_count = 0;
+        g_room_size = 0;
+        if (!current_session[0]) g_scroll_p = 0;
+        draw_card(56, 118, kW - 112, 74, ac, ac2, true);
+        const bool in_call = (current_session[0] != '\0');
+        const bool voice_ok = (g_live.voice_state == 3 && g_live.audio_mode == 2);
+        fill_circle(84, 155, 7, voice_ok ? ok : in_call ? ac : dim, 255);
+        const char *st_lbl = g_live.voice_state==4 ? "Error de voz" :
+            voice_ok ? (g_live.can_receive_voice ? "En llamada" : voice_label()) :
+            in_call ? "Conectando..." : "Sin llamada";
+        draw_ttf(102, 141, g_pad_ok ? st_lbl : "Sin mando", 19, txt, true, 182);
+        draw_ttf(292, 144, "Micrófono", 16, mut, false, 112);
         render_spectrum_only();
-        draw_ttf(744,535,"Participantes",25,txt,true);
+
+        auto *stream = selected_stream();
+        const char *os_short = (selected_audio_output() == 0) ? "Altavoces TV" : "Mando / Cascos";
+        draw_btn_box(562, 133, 196, 44, os_short, hex(0x162440u), dim, txt); add_c_target(562, 133, 196, 44);
+        char vbtn[28]; std::snprintf(vbtn, sizeof(vbtn), "Vol %d%%", g_live.volume_pct);
+        draw_ttf(772, 143, vbtn, 18, txt, true, 96);
+        draw_btn_box(874, 135, 42, 40, "-", hex(0x1B2742u), dim, txt); add_c_target(874, 135, 42, 40);
+        draw_btn_box(922, 135, 42, 40, "+", hex(0x1B2742u), dim, txt); add_c_target(922, 135, 42, 40);
+        char mbtn[28]; std::snprintf(mbtn, sizeof(mbtn), "Mic %d%%", g_live.mic_gain_pct);
+        draw_ttf(978, 143, mbtn, 18, txt, true, 96);
+        draw_btn_box(1080, 135, 42, 40, "-", hex(0x1B2742u), ac, txt); add_c_target(1080, 135, 42, 40);
+        draw_btn_box(1128, 135, 42, 40, "+", hex(0x1B2742u), ac, txt); add_c_target(1128, 135, 42, 40);
+
+        draw_btn_box(1188, 133, 210, 44, stream ? "Ver pantalla" : "Nadie comparte pantalla",
+                     stream ? green : hex(0x121928u), stream ? ok : hex(0x2B364Du), stream ? txt : hex(0x5B6982u));
+        if (stream) add_c_target(1188, 133, 210, 44);
+        draw_btn_box(1412, 133, 176, 44, "Actualizar", hex(0x1B2742u), dim, txt); add_c_target(1412, 133, 176, 44);
+        if (in_call) {
+            draw_btn_box(1602, 133, 240, 44, "Salir del grupo", hex(0x45141Cu), err, txt);
+        } else {
+            draw_btn_box(1602, 133, 240, 44, "Buscar grupo", hex(0x0E4A6Bu), ac, txt);
+        }
+        add_c_target(1602, 133, 240, 44);
+
+        /* 2. Left column (x=56..792): Participants + Quick Live Voice Tweak */
+        draw_card(56, 210, 736, 750, ac, ac2, false);
+        draw_ttf(84, 232, "Participantes", 25, txt, true);
         const PartyItem *cur_party = nullptr;
-        if (current_session[0]) {
+        if (in_call) {
             for (int pi = 0; pi < g_party_count; ++pi)
                 if (!std::strcmp(g_parties[pi].sid, current_session)) { cur_party = &g_parties[pi]; break; }
         }
         if (g_joining_party && g_live.voice_state != 3) {
             const int dots = static_cast<int>((mono_ms() / 350ULL) % 4ULL);
-            char jmsg[64];
-            std::snprintf(jmsg, sizeof(jmsg), "Uniéndote al grupo%.*s", dots, "...");
-            fill_round_rect(744, 586, 1088, 136, 18, hex(0x13223Cu), 245);
-            stroke_round_rect(744, 586, 1088, 136, 18, 2, ac, 210);
-            draw_ttf(784, 616, jmsg, 28, txt, true, 1000);
-            draw_ttf(784, 662, "Estableciendo conexión de voz segura con el grupo...", 18, dim, false, 1000);
-        } else if (current_session[0]) {
-            struct RoomMember {
-                char name[48];
-                char aid[40];
-                bool is_me;
-                int peer_idx; /* index into g_peers[], or -1 */
-            };
+            char jmsg[64]; std::snprintf(jmsg, sizeof(jmsg), "Uniéndote al grupo%.*s", dots, "...");
+            fill_round_rect(84, 282, 680, 120, 16, hex(0x13223Cu), 245);
+            stroke_round_rect(84, 282, 680, 120, 16, 2, ac, 210);
+            draw_ttf(112, 314, jmsg, 26, txt, true, 620);
+        } else if (in_call) {
+            struct RoomMember { char name[64]; char aid[64]; bool is_me; int peer_idx; };
             RoomMember rlist[17]{};
             int mtotal = 0;
             if (g_live.online_id[0]) {
-                std::snprintf(rlist[mtotal].name, 48, "%s", g_live.online_id);
-                std::snprintf(rlist[mtotal].aid, 40, "%s", g_live.account_id);
-                rlist[mtotal].is_me = true;
-                rlist[mtotal].peer_idx = -1;
-                mtotal++;
+                std::snprintf(rlist[mtotal].name, 64, "%s", g_live.online_id);
+                std::snprintf(rlist[mtotal].aid, 64, "%s", g_live.account_id);
+                rlist[mtotal].is_me = true; rlist[mtotal].peer_idx = -1; mtotal++;
             }
             int remote_seen = 0;
             if (cur_party) {
                 for (int mi = 0; mi < cur_party->member_count && mtotal < 17; ++mi) {
                     if (g_live.online_id[0] && !std::strcmp(cur_party->member_names[mi], g_live.online_id)) continue;
-                    std::snprintf(rlist[mtotal].name, 48, "%s", cur_party->member_names[mi]);
-                    std::snprintf(rlist[mtotal].aid, 40, "%s", cur_party->member_ids[mi]);
+                    std::snprintf(rlist[mtotal].name, 64, "%s", cur_party->member_names[mi]);
+                    std::snprintf(rlist[mtotal].aid, 64, "%s", cur_party->member_ids[mi]);
                     rlist[mtotal].is_me = false;
                     rlist[mtotal].peer_idx = (remote_seen < g_peer_count) ? remote_seen : -1;
-                    remote_seen++;
-                    mtotal++;
+                    remote_seen++; mtotal++;
                 }
             }
-            /* If an active audio stream arrived before party member list refreshed, show it cleanly in the grid */
             while (remote_seen < g_peer_count && mtotal < 17) {
-                std::snprintf(rlist[mtotal].name, 48, "Participante %d", remote_seen + 1);
-                rlist[mtotal].aid[0] = '\0';
-                rlist[mtotal].is_me = false;
-                rlist[mtotal].peer_idx = remote_seen;
-                remote_seen++;
-                mtotal++;
+                std::snprintf(rlist[mtotal].name, 64, "Participante %d", remote_seen + 1);
+                rlist[mtotal].aid[0] = '\0'; rlist[mtotal].is_me = false; rlist[mtotal].peer_idx = remote_seen++; mtotal++;
             }
-            char mhdr[48]; std::snprintf(mhdr,sizeof(mhdr),"En la sala (%d)",mtotal);
-            draw_ttf(920,538,mhdr,19,ok,true);
-            const int cols = 2, max_rows = 2, vis = max_rows * cols;
+            char mhdr[48]; std::snprintf(mhdr, sizeof(mhdr), "En la sala (%d)", mtotal);
+            draw_ttf(280, 236, mhdr, 19, ok, true);
+            g_room_size = mtotal;
+            const int vis = 3;
             if (g_scroll_p > mtotal - vis) g_scroll_p = mtotal > vis ? mtotal - vis : 0;
             if (g_scroll_p < 0) g_scroll_p = 0;
+            if (mtotal > vis) {
+                char range[40];
+                std::snprintf(range,sizeof(range),"%d–%d / %d",g_scroll_p+1,g_scroll_p+vis,mtotal);
+                draw_ttf(502,236,range,18,mut,true,136);
+                draw_scrollbar(774,278,330,mtotal,vis,g_scroll_p,ac);
+                for (int i=0;i<2;++i) {
+                    int x=650+i*60;
+                    draw_btn_box(x,228,54,38,i?">":"<",hex(0x1B2742u),dim,txt);
+                    add_c_target(x,228,54,38);
+                }
+            }
             for (int k = 0; k < vis && k + g_scroll_p < mtotal; ++k) {
-                const int mi = k + g_scroll_p;
-                const auto &rm = rlist[mi];
-                const int x = 744 + (k % cols) * 548;
-                const int y = 576 + (k / cols) * 124;
-                const int cw = 528, ch = 112;
+                const auto &rm = rlist[k + g_scroll_p];
+                const int x = 84, y = 278 + k * 114, cw = 680, ch = 102;
                 const bool has_peer = (rm.peer_idx >= 0 && rm.peer_idx < g_peer_count);
                 const bool self_speaking = rm.is_me && !g_live.muted && (g_live.mic_peak > 450);
                 const bool peer_speaking = has_peer && !g_peers[rm.peer_idx].muted && g_peers[rm.peer_idx].speaking;
                 const bool speaking = self_speaking || peer_speaking;
                 const bool muted_card = rm.is_me ? (g_live.muted != 0) : (has_peer && g_peers[rm.peer_idx].muted != 0);
 
-                RGB card_bg = speaking ? hex(0x163834u) : hex(0x162440u);
-                fill_round_rect(x, y, cw, ch, 16, card_bg, 245);
-                if (speaking) {
-                    stroke_round_rect(x - 2, y - 2, cw + 4, ch + 4, 18, 2, ok, 120);
-                    stroke_round_rect(x, y, cw, ch, 16, 3, ok, 255);
-                } else {
-                    stroke_round_rect(x, y, cw, ch, 16, 1, muted_card ? err : (rm.is_me ? ac : dim), muted_card ? 175 : (rm.is_me ? 150 : 95));
-                }
-                portrait(rm.name, x + 12, y + 10, 44, rm.aid[0] ? rm.aid : nullptr);
-                draw_ttf(x + 68, y + 12, rm.is_me ? "Tú" : rm.name, 22, txt, true, 290);
-                if (rm.is_me && rm.name[0]) draw_ttf(x + 114, y + 16, rm.name, 16, dim, false, 230);
+                fill_round_rect(x, y, cw, ch, 14, speaking ? hex(0x163834u) : hex(0x162440u), 245);
+                stroke_round_rect(x, y, cw, ch, 14, speaking ? 3 : 1, speaking ? ok : muted_card ? err : (rm.is_me ? ac : dim), speaking ? 255 : 150);
+                portrait(rm.name, x + 12, y + 12, 46, rm.aid[0] ? rm.aid : nullptr);
+                draw_ttf(x + 70, y + 14, rm.is_me ? "Tú" : rm.name, 22, txt, true, 320);
+                if (rm.is_me && rm.name[0]) draw_ttf(x + 124, y + 18, rm.name, 16, dim, false, 240);
 
                 const char *badge_txt = muted_card ? "Silenciado" : speaking ? "Hablando" : (rm.is_me ? "Micrófono" : (has_peer ? "En voz" : "En sala"));
                 RGB badge_col = muted_card ? err : speaking ? ok : (has_peer || rm.is_me ? ac : dim);
-                int bw = measure_ttf(badge_txt, 14, true) + 28;
-                fill_round_rect(x + cw - bw - 14, y + 14, bw, 28, 14, speaking ? hex(0x0E3A2Bu) : hex(0x111C34u), 240);
-                stroke_round_rect(x + cw - bw - 14, y + 14, bw, 28, 14, 1, badge_col, speaking ? 235 : 130);
-                fill_circle(x + cw - bw - 2, y + 28, 4, badge_col, 255);
-                draw_ttf(x + cw - bw + 8, y + 19, badge_txt, 14, speaking ? ok : txt, true);
+                int bw = measure_ttf(badge_txt, 14, true) + 26;
+                fill_round_rect(x + cw - bw - 14, y + 14, bw, 26, 13, speaking ? hex(0x0E3A2Bu) : hex(0x111C34u), 240);
+                stroke_round_rect(x + cw - bw - 14, y + 14, bw, 26, 13, 1, badge_col, speaking ? 235 : 130);
+                draw_ttf(x + cw - bw - 2, y + 18, badge_txt, 14, speaking ? ok : txt, true);
 
                 if (rm.is_me) {
                     char mlbl[32]; std::snprintf(mlbl, sizeof(mlbl), "Micro: %d%%", g_live.mic_gain_pct);
-                    draw_ttf(x + 16, y + 70, mlbl, 19, txt, true, 144);
-                    draw_btn_box(x + 166, y + 62, 54, 38, "-", hex(0x233555u), ac, txt);
-                    draw_btn_box(x + 228, y + 62, 54, 38, "+", hex(0x233555u), ac, txt);
+                    draw_ttf(x + 70, y + 60, mlbl, 18, mut, true, 160);
+                    draw_btn_box(x + 390, y + 54, 48, 36, "-", hex(0x233555u), ac, txt); add_c_target(x + 390, y + 54, 48, 36);
+                    draw_btn_box(x + 446, y + 54, 48, 36, "+", hex(0x233555u), ac, txt); add_c_target(x + 446, y + 54, 48, 36);
                     const bool m_off = (g_live.muted || g_live.hw_muted);
-                    draw_btn_box(x + 292, y + 62, 220, 38, m_off ? "Activar micro" : "Silenciar micro",
+                    draw_btn_box(x + 504, y + 54, 162, 36, m_off ? "Activar micro" : "Silenciar micro",
                                  m_off ? green : hex(0x233555u), m_off ? ok : dim, txt);
+                    add_c_target(x + 504, y + 54, 162, 36);
                 } else if (has_peer) {
                     const auto &peer = g_peers[rm.peer_idx];
                     char vlbl[32]; std::snprintf(vlbl, sizeof(vlbl), "Vol: %d%%", peer.vol_pct);
-                    draw_ttf(x + 16, y + 70, vlbl, 19, txt, true, 140);
-                    draw_btn_box(x + 166, y + 62, 54, 38, "-", hex(0x233555u), dim, txt);
-                    draw_btn_box(x + 228, y + 62, 54, 38, "+", hex(0x233555u), dim, txt);
-                    draw_btn_box(x + 292, y + 62, 220, 38, peer.muted ? "Activar" : "Silenciar",
+                    draw_ttf(x + 70, y + 60, vlbl, 18, mut, true, 160);
+                    draw_btn_box(x + 390, y + 54, 48, 36, "-", hex(0x233555u), dim, txt); add_c_target(x + 390, y + 54, 48, 36);
+                    draw_btn_box(x + 446, y + 54, 48, 36, "+", hex(0x233555u), dim, txt); add_c_target(x + 446, y + 54, 48, 36);
+                    draw_btn_box(x + 504, y + 54, 162, 36, peer.muted ? "Activar" : "Silenciar",
                                  peer.muted ? green : hex(0x233555u), peer.muted ? ok : dim, txt);
-                    if (!g_show_cursor && g_header_focus < 0 && g_gfocus >= 20) {
-                        int gi = g_gfocus - 20;
-                        if (gi / 3 == rm.peer_idx) {
-                            int a = gi % 3;
-                            if (a == 0) stroke_round_rect(x + 162, y + 58, 62, 46, 10, 2, txt, 245);
-                            if (a == 1) stroke_round_rect(x + 224, y + 58, 62, 46, 10, 2, txt, 245);
-                            if (a == 2) stroke_round_rect(x + 288, y + 58, 228, 46, 10, 2, txt, 245);
-                        }
-                    }
+                    add_c_target(x + 504, y + 54, 162, 36);
                 } else {
-                    draw_ttf(x + 16, y + 72, "Esperando pista de audio...", 16, dim, false, cw - 32);
+                    draw_ttf(x + 70, y + 62, "Esperando pista de audio...", 16, dim, false, 400);
                 }
             }
-            if (mtotal > vis)
-                draw_scrollbar(1842, 576, 236, mtotal, vis, g_scroll_p, ac);
         } else {
-            draw_ttf(744, 622, "Aún no estás en ninguna llamada", 21, mut, true, 1080);
-            draw_ttf(744, 668, "Entra en un grupo desde Social o Chats para ver y controlar a los participantes aquí.", 18, dim, false, 1060);
+            draw_ttf(84, 300, "Aún no estás en ninguna llamada", 21, mut, true, 660);
+            draw_ttf(84, 340, "Entra en un grupo desde Social o Chats para ver y controlar a los participantes aquí.", 17, dim, false, 660);
         }
-        if (g_voice_err[0]) {
-            draw_ttf(744, 882, g_voice_err, 15, err, false, 1090);
+
+        /* Quick Live Voice Tweak inside left panel */
+        fill_rect_a(84, 636, 680, 1, mut, 45);
+        draw_filters(true,ac,txt,dim,green,ok);
+        struct QFx { const char *l; char v[24]; };
+        QFx qfx[4]{};
+        qfx[0].l = "Pitch";  std::snprintf(qfx[0].v, sizeof(qfx[0].v), "%+.1f st", g_fx.pitch / 100.0f);
+        qfx[1].l = "Reverb"; std::snprintf(qfx[1].v, sizeof(qfx[1].v), "%d%%", g_fx.reverb);
+        qfx[2].l = "Radio";  std::snprintf(qfx[2].v, sizeof(qfx[2].v), "%d%%", g_fx.radio);
+        qfx[3].l = "Eco";    std::snprintf(qfx[3].v, sizeof(qfx[3].v), "%d%%", g_fx.echo_mix);
+        for (int i = 0; i < 4; ++i) {
+            int qx = 84 + (i % 2) * 348, qy = 686 + (i / 2) * 58;
+            fill_round_rect(qx, qy, 332, 46, 10, hex(0x111C34u), 235);
+            char lb[48]; std::snprintf(lb, sizeof(lb), "%s: %s", qfx[i].l, qfx[i].v);
+            draw_ttf(qx + 14, qy + 13, lb, 17, txt, true, 200);
+            draw_btn_box(qx + 224, qy + 6, 44, 34, "-", hex(0x1B2742u), dim, txt); add_c_target(qx + 224, qy + 6, 44, 34);
+            draw_btn_box(qx + 276, qy + 6, 44, 34, "+", hex(0x1B2742u), dim, txt); add_c_target(qx + 276, qy + 6, 44, 34);
         }
-        if (current_session[0]) {
-            draw_ttf(744, 908, "Aviso: al salir de la app sin pulsar «Salir del grupo», seguirás dentro de la llamada.", 16, gold, true, 1090);
+        draw_btn_box(84, 814, 332, 46, g_fx.preview ? "Dejar de escucharme" : "Escuchar mi voz",
+                     g_fx.preview ? green : hex(0x1B2742u), g_fx.preview ? ok : dim, txt);
+        add_c_target(84, 814, 332, 46);
+        draw_btn_box(432, 814, 332, 46, "Guardar perfil", hex(0x241A46u), ac2, txt);
+        add_c_target(432, 814, 332, 46);
+        draw_ttf(84, 878, "Aviso: al salir de la app sin pulsar «Salir del grupo», seguirás dentro de la llamada.", 15, gold, true, 680);
+        draw_ps_btn(104, 926, 'S'); draw_ttf(132, 914, "Silenciar micro", 18, txt, true);
+        draw_ps_btn(384, 926, 'T'); draw_ttf(412, 914, "Silenciar grupo", 18, txt, true);
+
+        /* 3. Right column (x=816..1864): Voice Changer Presets + Integrated 12-Pad Soundboard */
+        draw_card(816, 210, 1048, 750, ac2, ac, true);
+        char label[64];
+        std::snprintf(label,sizeof(label),"%s (%d)",tr_ui("Mis perfiles"),g_fx.profile_count);
+        for (int i=0;i<2;++i) {
+            int x=846+i*202;
+            bool selected = g_fx.personal == (i==1);
+            draw_btn_box(x,228,190,38,i?label:"Efectos",selected?ac:hex(0x141F36u),selected?ac:dim,selected?hex(0x0B1328u):txt);
+            add_c_target(x,228,190,38);
         }
-        draw_ps_btn(108,912,'S'); draw_ttf(138,899,"Silenciar micro",21,txt,true);
-        draw_ps_btn(386,912,'T'); draw_ttf(416,899,"Silenciar grupo",21,txt,true);
+        draw_ttf(1260,236,g_fx.name,18,ac,true,212);
+        if (g_fx.personal && g_fx.profile_count>8) {
+            draw_ttf(1538,236,g_fx.profile_page?"2/2":"1/2",17,mut,true);
+            for (int i=0;i<2;++i) {
+                int x=1480+i*116;
+                draw_btn_box(x,228,48,38,i?">":"<",hex(0x1B2742u),dim,txt);
+                add_c_target(x,228,48,38);
+            }
+        }
+        draw_btn_box(1660,228,174,38,"Restablecer",hex(0x1E293Bu),dim,txt);
+        add_c_target(1660,228,174,38);
+        if (g_fx.personal && !g_fx.profile_count)
+            draw_ttf(846,308,"Ajusta tu voz y pulsa Guardar perfil para añadirlo aquí.",19,mut,false,980);
+        for (int i=0;i<8;++i) {
+            int idx=g_fx.profile_page*8+i;
+            if (g_fx.personal && idx>=g_fx.profile_count) break;
+            const char *name=g_fx.personal?g_fx.profiles[idx]:kFxFactoryNames[i];
+            int px=846+(i%4)*250, py=280+(i/4)*56;
+            bool act=!std::strcmp(g_fx.name,name);
+            draw_btn_box(px,py,236,44,name,act?ac:hex(0x141F36u),act?ac:dim,act?hex(0x0B1328u):txt);
+            add_c_target(px,py,236,44);
+        }
+
+        fill_rect_a(846, 404, 988, 1, mut, 45);
+        draw_ttf(846,422,"Sonidos",25,ac2,true);
+        int sound_pages=page_count(g_fx.sound_count,12);
+        if (sound_pages>1) {
+            std::snprintf(label,sizeof(label),"%d/%d",g_fx.sound_page+1,sound_pages);
+            draw_ttf(1054,428,label,17,mut,true);
+            for (int i=0;i<2;++i) {
+                int x=992+i*116;
+                draw_btn_box(x,420,48,36,i?"R2":"L2",hex(0x1B2742u),dim,txt);
+                add_c_target(x,420,48,36);
+            }
+        }
+        char sbv_s[28]; std::snprintf(sbv_s, sizeof(sbv_s), "Vol %d%%", g_fx.sb_vol);
+        draw_ttf(1180, 428, sbv_s, 17, mut, true);
+        draw_btn_box(1264, 420, 42, 36, "-", hex(0x1B2742u), dim, txt); add_c_target(1264, 420, 42, 36);
+        draw_btn_box(1312, 420, 42, 36, "+", hex(0x1B2742u), dim, txt); add_c_target(1312, 420, 42, 36);
+        draw_btn_box(1370, 420, 168, 36, g_fx.sb_monitor ? "Oír yo: SÍ" : "Oír yo: NO",
+                     g_fx.sb_monitor ? green : hex(0x1B2742u), g_fx.sb_monitor ? ok : dim, txt);
+        add_c_target(1370, 420, 168, 36);
+        draw_btn_box(1552, 420, 128, 36, "Parar", hex(0x45141Cu), err, txt); add_c_target(1552, 420, 128, 36);
+        draw_btn_box(1694, 420, 140, 36, "Actualizar", hex(0x1B2742u), dim, txt); add_c_target(1694, 420, 140, 36);
+
+        const int first_pad = g_fx.sound_page * 12;
+        int max_pads = g_fx.sound_count - first_pad;
+        if (max_pads > 12) max_pads = 12;
+        for (int i = 0; i < max_pads; ++i) {
+            int sx = 846 + (i % 3) * 334, sy = 476 + (i / 3) * 114;
+            draw_btn_box(sx, sy, 318, 96, g_fx.sounds[first_pad+i].label,
+                         g_fx.sounds[first_pad+i].custom ? hex(0x1D2246u) : hex(0x141F36u),
+                         g_fx.sounds[first_pad+i].custom ? ac2 : ac, txt);
+            add_c_target(sx, sy, 318, 96);
+        }
+        if (max_pads == 0) {
+            draw_ttf(846, 510, "Sube tus propios .WAV desde el móvil (:8095)", 19, mut, false);
+        }
+        if (!g_show_cursor && g_header_focus < 0 && g_c_count > 0) {
+            if (g_gfocus < 0 || g_gfocus >= g_c_count) g_gfocus = 0;
+            const auto &ft = g_c_targets[g_gfocus];
+            draw_focus_ring(ft.x, ft.y, ft.w, ft.h, 12, ac);
+        }
     } else {
         // AJUSTES COMPLETO (1:1 con web)
         draw_card(56, 188, kW - 112, 340, ac, ac2, false);
@@ -3313,8 +4364,10 @@ void render_ui() noexcept {
         draw_btn_box(310, 768, 166, 40, "Probar sonido", hex(0x1B2742u), hex(0xFFFFFFu), txt);
         draw_btn_box(488, 768, 212, 40, g_music_enabled ? "Música: Activada" : "Música: Silenciada",
                      g_music_enabled ? green : hex(0x45141Cu), g_music_enabled ? ok : err, txt);
+        draw_btn_box(712,768,204,40,g_fx.preview?"Parar prueba":"Probar micro",
+                     g_fx.preview?green:hex(0x1B2742u),g_fx.preview?ok:dim,txt);
+        draw_filters(false,ac,txt,dim,green,ok);
 #ifdef PLNK_EMBEDDED
-        draw_btn_box(712, 768, 204, 40, "Probar micro", hex(0x1B2742u), hex(0xFFFFFFu), txt);
         if(g_live.in_rate){
             char input_label[80];
             std::snprintf(input_label,sizeof(input_label),"Micrófono: %u Hz  %s",g_live.in_rate,
@@ -3326,7 +4379,7 @@ void render_ui() noexcept {
         draw_ttf(88, 824, vl, 19, mut, true);
         draw_btn_box(88, 864, 110, 40, "-10%", hex(0x1B2742u), hex(0xFFFFFFu), txt);
         draw_btn_box(212, 864, 110, 40, "+10%", hex(0x1B2742u), hex(0xFFFFFFu), txt);
-        char mlbl[56]; std::snprintf(mlbl,sizeof(mlbl),"Modo: %s",g_live.audio_mode==0?"En espera":g_live.audio_mode==1?"Eco local":"Puente PSN");
+        char mlbl[56]; std::snprintf(mlbl,sizeof(mlbl),"Modo: %s",g_fx.preview && !current_session[0]?"Prueba FX":g_live.audio_mode==0?"En espera":g_live.audio_mode==1?"Eco local":"Puente PSN");
         char olbl[56]; std::snprintf(olbl,sizeof(olbl),"Salida: %s",audio_output_name(selected_audio_output()));
         draw_btn_box(340,864,200,40,mlbl,hex(0x1B2742u),hex(0xFFFFFFu),txt);
         draw_btn_box(552,864,200,40,olbl,hex(0x1B2742u),hex(0xFFFFFFu),txt);
@@ -3334,6 +4387,12 @@ void render_ui() noexcept {
         // Bottom right: Cuenta PSN
         draw_card(966, 548, 898, 412, ac, ac2, false);
         draw_ttf(1000, 578, "Cuenta PSN", 22, txt, true);
+        {
+            char vbadge[96];
+            if (g_upd_avail) std::snprintf(vbadge, sizeof(vbadge), "%s  ->  %s", kAppVersion, g_upd_latest);
+            else std::snprintf(vbadge, sizeof(vbadge), "%s", kAppVersion);
+            draw_ttf(1180, 582, vbadge, 18, g_upd_avail ? ok : dim, true, 430);
+        }
 #ifdef PLNK_EMBEDDED
         if(!g_live.logged_in && !g_live.can_refresh) {
             const int qr_height=draw_mobile_qr(1648,587,4);
@@ -3366,9 +4425,11 @@ void render_ui() noexcept {
         draw_btn_box(1000, 774, 210, 46, "Revalidar sesión", hex(0x1B2742u), hex(0xFFFFFFu), txt);
         draw_btn_box(1226, 774, 210, 46, "Introducir código", green, ok, txt);
         draw_btn_box(1452, 774, 180, 46, local_account()?"Cerrar sesión":"Borrar código", hex(0x45141Cu), err, txt);
-        if(!g_show_cursor && g_sel>=8 && g_sel<27) {
+        draw_btn_box(1646, 774, 190, 46, g_upd_avail ? "Nueva versión" : "Actualizaciones",
+                     g_upd_avail ? green : hex(0x1B2742u), g_upd_avail ? ok : ac, txt);
+        if(!g_show_cursor && g_header_focus < 0 && g_sel>=8 && g_sel<setting_count) {
             auto box=controls[g_sel-8];
-            stroke_round_rect(box.x-4,box.y-4,box.w+8,box.h+8,12,2,txt,245);
+            draw_focus_ring(box.x,box.y,box.w,box.h,10,ac);
         }
 #ifdef PLNK_EMBEDDED
         char mobile_address[64];
@@ -3402,9 +4463,10 @@ void render_ui() noexcept {
     draw_ttf(66,1004,"L1  /  R1     Pestañas           L     Cursor           R     Desplazar",21,mut,true);
     draw_ps_btn(678,1016,'X'); draw_ttf(704,1004,g_tab==1?"Escribir":"Elegir",21,mut,true);
     draw_ps_btn(864,1016,'O'); draw_ttf(890,1004,"Volver",21,mut,true);
-    auto hint=g_tab==1?(photo_count?"Derecha · Adjunto   R3 · Llamada":"R3   ·   Buscar llamada o unirse"):g_tab==2?(local_account()?"R3   ·   Exportar registro":"Arriba   ·   Ver pantalla"):g_tab==0 && g_col?"Triángulo   ·   Favorito":g_status_msg;
+    auto hint=g_tab==1?(photo_count?"Derecha · Adjunto   R3 · Llamada":"R3   ·   Buscar llamada o unirse"):g_tab==2?(local_account()?"R3   ·   Exportar registro":""):g_tab==0 && g_col?"Triángulo   ·   Favorito":g_status_msg;
+    if (g_tab==2) draw_ttf(1008,1005,"L2 / R2   Página de sonidos",20,mut,true,344);
     int hw=measure_ttf(hint,20,true);
-    draw_ttf(hw>780?1072:1852-hw,1005,hint,20,mut,true,780);
+    if (g_tab!=2 || group_notice(mono_ms())<0) draw_ttf(hw>780?1072:1852-hw,1005,hint,20,mut,true,780);
     
     // Interactive themed In-App Notification Cards (top-right, glowing countdown bar, NO PS5 debug box inside app!)
     {
@@ -3414,11 +4476,10 @@ void render_ui() noexcept {
             auto &u = g_ui_notifs[i];
             if (!u.active) continue;
             if (now_n >= u.born_ms + u.dur_ms) { u.active = false; continue; }
-            const int nw = 520, nh = 84;
-            const int nx = kW - 52 - nw;
-            const int ny = 108 + shown_n * (nh + 12);
+            if (g_tab==2 && i!=group_notice(now_n)) continue;
+            const auto [nx,ny,nw,nh]=notice_bounds(shown_n);
             const RGB accent_c = (u.kind == 1) ? ok : (u.kind == 2) ? err : (u.kind == 3) ? ac : gold;
-            const bool has_act = (u.action[0] != '\0' && u.target[0] != '\0');
+            const bool has_act = (u.action[0] != '\0' && (u.target[0] != '\0' || !std::strcmp(u.action, "open_update")));
 
             fill_round_rect(nx, ny, nw, nh, 16, hex(0x0C152Au), 248);
             neon_rim(nx, ny, nw, nh, 16, ac, ac2, 225);
@@ -3431,7 +4492,8 @@ void render_ui() noexcept {
 
             if (has_act) {
                 const char *blbl = !std::strcmp(u.action, "join_party") ? "Unirse" :
-                                   !std::strcmp(u.action, "open_chat") ? "Contestar" : "Abrir chat";
+                                   !std::strcmp(u.action, "open_chat") ? "Contestar" :
+                                   !std::strcmp(u.action, "open_update") ? "Ver" : "Abrir chat";
                 const RGB bfill = !std::strcmp(u.action, "join_party") ? green : hex(0x14385Au);
                 const RGB bedge = !std::strcmp(u.action, "join_party") ? ok : ac;
                 draw_btn_box(nx + nw - 172, ny + 18, 156, 38, blbl, bfill, bedge, txt);
@@ -3525,7 +4587,71 @@ void render_ui() noexcept {
                 const int bx[6] = {560, 833, 1106, 560, 833, 1106};
                 const int by[6] = {616, 616, 616, 686, 686, 686};
                 int b = g_profile_btn < 0 ? 0 : (g_profile_btn > 5 ? 5 : g_profile_btn);
-                stroke_round_rect(bx[b] - 4, by[b] - 4, 262, 58, 12, 2, txt, 245);
+                draw_focus_ring(bx[b], by[b], 254, 50, 10, ac);
+            }
+        }
+    }
+    // Optional GitHub OTA Update Modal (never forces update; shows translated patch notes!)
+    if (g_upd_modal) {
+        fill_rect_a(0, 0, kW, kH, hex(0x000000u), 178);
+        const RGB y_glow = hex(0xFACC15u);
+        draw_card(440, 170, 1040, 740, y_glow, ac, true, true);
+        draw_download_icon(492, 224, y_glow);
+        draw_ttf(522, 206, "Actualización disponible", 32, txt, true, 516);
+        char vhdr[96]; std::snprintf(vhdr, sizeof(vhdr), "%s  ->  %s", kAppVersion, g_upd_latest);
+        const int version_w=measure_ttf(vhdr,24,true);
+        draw_ttf(version_w>380?1056:1436-version_w,214,vhdr,24,ok,true,380);
+        fill_rect_a(480, 264, 960, 1, mut, 55);
+        draw_ttf(480, 282, "Novedades de esta versión:", 21, y_glow, true);
+
+        /* Select active language section [ES]/[EN]/[FR]/[DE]/[PT] if present, else show full notes */
+        if (g_upd_lines_lang != g_lang) ota_build_note_lines();
+        constexpr int kUpdVisibleLines = 15;
+        constexpr int kUpdLineH = 27;
+        const int max_scroll = g_upd_line_count > kUpdVisibleLines ? g_upd_line_count - kUpdVisibleLines : 0;
+        if (g_upd_scroll > max_scroll) g_upd_scroll = max_scroll;
+        if (g_upd_scroll < 0) g_upd_scroll = 0;
+        if (g_upd_line_count > kUpdVisibleLines) draw_ttf(1170, 284, "R · Desplazar    L1/R1 · Página", 16, mut, false, 260);
+        if (g_upd_line_count == 0) {
+            draw_ttf(492, 324, "Sin notas de esta versión.", 20, txt, false, 916);
+        }
+        for (int k = 0; k < kUpdVisibleLines && k + g_upd_scroll < g_upd_line_count; ++k) {
+            const char *ln = g_upd_lines[k + g_upd_scroll];
+            if (ln[0]) draw_ttf_raw(492, 324 + k * kUpdLineH, ln, 19, txt, false, 920);
+        }
+        draw_scrollbar(1424, 326, 404, g_upd_line_count, kUpdVisibleLines, g_upd_scroll, ac);
+
+        const bool upd_armed_busy = g_upd_install_armed && (g_upd_phase == 1 || g_upd_phase == 2 || g_upd_phase == 3);
+        const bool upd_bg_download = !g_upd_install_armed && g_upd_phase == 1;
+        const bool upd_show_actions = g_upd_phase != 3 && !upd_armed_busy;
+        if (g_upd_phase == 1) {
+            draw_ttf(480, 770, "Descargando y verificando actualización...", 22, y_glow, true);
+        } else if (g_upd_phase == 2 && g_upd_install_armed) {
+            draw_ttf(480, 756, "Actualización verificada. Cerrando PartyLink para instalar...", 22, ok, true);
+            draw_ttf(480, 790, "Espera la notificación de PS5 antes de volver a abrir la app.", 19, txt, false);
+        } else if (g_upd_phase == 2) {
+            draw_ttf(480, 770, "Actualización verificada. Lista para instalar.", 22, ok, true);
+        } else if (g_upd_phase == 3) {
+            draw_ttf(480, 756, "Actualización lista · Cierra PartyLink con el botón PS", 22, ok, true);
+            draw_ttf(480, 790, "Pulsa PS → Opciones → Cerrar app y espera el aviso de PS5.", 19, txt, false);
+        } else if (g_upd_phase < 0) {
+            draw_ttf(480, 770, g_upd_err[0] ? g_upd_err : "Sin conexión con GitHub", 21, err, true, 960);
+        }
+
+        if (upd_show_actions && upd_bg_download) {
+            draw_btn_box(480, 826, 260, 52, "Más tarde", hex(0x1E293Bu), ac, txt);
+            if (!g_show_cursor) draw_focus_ring(480, 826, 260, 52, 12, ac);
+        } else if (upd_show_actions) {
+            if (g_upd_can_ota) {
+                draw_btn_box(480, 826, 360, 52, "Instalar actualización", green, ok, txt);
+                draw_btn_box(864, 826, 260, 52, "Más tarde", hex(0x1E293Bu), dim, txt);
+                if (!g_show_cursor) {
+                    if (g_upd_modal_btn == 0) draw_focus_ring(480, 826, 360, 52, 12, ok);
+                    else draw_focus_ring(864, 826, 260, 52, 12, ac);
+                }
+            } else {
+                draw_btn_box(480, 826, 260, 52, "Más tarde", hex(0x1E293Bu), ac, txt);
+                if (!g_show_cursor) draw_focus_ring(480, 826, 260, 52, 12, ac);
             }
         }
     }
@@ -3594,7 +4720,7 @@ void render_ui() noexcept {
         draw_card(440, 240, 1040, 560, ac, ac2, true,true);
         const bool show_stickers = (g_osk_mode == 1 && g_osk_stickers);
         const char *title = show_stickers ? "Stickers de PlayStation" :
-                            g_osk_mode == 1 ? "Enviar mensaje" : g_osk_mode == 2 ? "Añadir amigo (onlineId)" : g_osk_mode==4 ? "Nombre del tema" : "Introducir NPSSO de PlayStation";
+                            g_osk_mode == 1 ? "Enviar mensaje" : g_osk_mode == 2 ? "Añadir amigo (onlineId)" : g_osk_mode == 4 ? "Nombre del tema" : g_osk_mode == 5 ? "Nombre del perfil FX" : "Introducir NPSSO de PlayStation";
         draw_ttf(480, 272, title, 24, txt, true);
         if (g_osk_mode == 1) {
             if (!show_stickers) draw_ttf(760, 275, "L1/R1 Cursor · L2 Símb · R2 Mayús", 17, mut, false);
@@ -3678,8 +4804,8 @@ void start_group_idx(int idx) noexcept {
         enter_voice(g_parties[active_pi].sid, true);
         return;
     }
-    char b[256],r[512],sid[96]{};
-    std::snprintf(b,sizeof(b),"{\"groupId\":\"%s\"}",g_vis_groups[idx].gid);
+    char b[384],r[512],sid[96]{};
+    std::snprintf(b,sizeof(b),"{\"groupId\":\"%s\",\"groupName\":\"%s\"}",g_vis_groups[idx].gid,g_vis_groups[idx].name);
     if (plnk_http_post("/api/psn/parties/create",b,r,sizeof(r)) || !json_find_str(r,"sessionId",sid,sizeof(sid))) {
         show_toast("No se pudo iniciar el grupo"); return;
     }
@@ -3689,7 +4815,7 @@ void osk_press_key(int r, int c) noexcept {
     int bl = static_cast<int>(std::strlen(g_osk_buf));
     if (g_osk_pos < 0) g_osk_pos = 0;
     if (g_osk_pos > bl) g_osk_pos = bl;
-    const int cap = static_cast<int>(g_osk_mode==4 ? sizeof(studio::draft.name)-1 : sizeof(g_osk_buf)-2);
+    const int cap = static_cast<int>(g_osk_mode==5 ? 31 : g_osk_mode==4 ? sizeof(studio::draft.name)-1 : sizeof(g_osk_buf)-2);
     auto insert_char = [&](char ch) {
         if (bl >= cap) return;
         std::memmove(g_osk_buf + g_osk_pos + 1, g_osk_buf + g_osk_pos, static_cast<std::size_t>(bl - g_osk_pos + 1));
@@ -3725,16 +4851,15 @@ void sign_out_confirmed() noexcept {
     show_toast(saved?"Código borrado":"No se pudo borrar el código");
 }
 void handle_cursor_click(int mx, int my) noexcept {
-    // 0. Check interactive top-right notification cards first!
-    {
+    // Modal controls take precedence over notifications behind them.
+    if (!g_upd_modal && !g_osk_mode && !studio::open && g_profile_idx<0 && !g_confirm_logout && g_confirm_group_idx<0) {
         const auto now_n = mono_ms();
         int shown_n = 0;
         for (int i = 0; i < kMaxUiNotifs; ++i) {
             auto &u = g_ui_notifs[i];
             if (!u.active || now_n >= u.born_ms + u.dur_ms) continue;
-            const int nw = 520, nh = 84;
-            const int nx = kW - 52 - nw;
-            const int ny = 108 + shown_n * (nh + 12);
+            if (g_tab==2 && i!=group_notice(now_n)) continue;
+            const auto [nx,ny,nw,nh]=notice_bounds(shown_n);
             if (mx >= nx && mx <= nx + nw && my >= ny && my <= ny + nh) {
                 char act[24], tgt[96];
                 std::snprintf(act, sizeof(act), "%s", u.action);
@@ -3756,11 +4881,101 @@ void handle_cursor_click(int mx, int my) noexcept {
                     }
                 } else if (!std::strcmp(act, "open_dm") && tgt[0]) {
                     open_dm_with(tgt);
+                } else if (!std::strcmp(act, "open_update")) {
+                    g_tab = 3;
+                    g_upd_modal = true;
+                    g_upd_modal_btn = 0;
                 }
                 return;
             }
             ++shown_n;
         }
+    }
+    if (g_fx.open) {
+        char rep[256]{};
+        auto post_fx = [&](const char *body) {
+            (void)plnk_http_post("/api/fx/params", body, rep, sizeof(rep));
+        };
+        auto sync_fx_params = [&]() {
+            char b[256];
+            g_fx.enabled = (g_fx.pitch != 0 || g_fx.robot_mix != 0 || g_fx.radio != 0 || g_fx.echo_mix != 0 || g_fx.drive != 0);
+            std::snprintf(g_fx.name, sizeof(g_fx.name), "%s", g_fx.enabled ? "Personalizado" : "Normal");
+            std::snprintf(b, sizeof(b),
+                "{\"enabled\":%d,\"name\":\"%s\",\"pitch\":%d,\"robot_hz\":%d,\"robot_mix\":%d,"
+                "\"radio\":%d,\"echo_ms\":%d,\"echo_mix\":%d,\"drive\":%d}",
+                g_fx.enabled ? 1 : 0, g_fx.name, g_fx.pitch, g_fx.robot_hz, g_fx.robot_mix,
+                g_fx.radio, g_fx.echo_ms, g_fx.echo_mix, g_fx.drive);
+            post_fx(b);
+        };
+        if (mx >= 1560 && mx <= 1710 && my >= 148 && my <= 190) { g_fx.open = false; return; }
+        for (int i = 0; i < 8; ++i) {
+            int bx = 210 + (i % 2) * 356, by = 276 + (i / 2) * 56;
+            if (mx >= bx && mx <= bx + 340 && my >= by && my <= by + 44) {
+                char b[96]; std::snprintf(b, sizeof(b), "{\"preset\":\"%s\"}", kFxFactoryNames[i]);
+                post_fx(b);
+                char st[8192]{};
+                if (!plnk_http_get("/api/fx/state", st, sizeof(st))) {
+                    g_fx.enabled = json_find_int(st, "enabled", 0) != 0;
+                    g_fx.pitch = json_find_int(st, "pitch", 0);
+                    g_fx.robot_hz = json_find_int(st, "robot_hz", 0);
+                    g_fx.robot_mix = json_find_int(st, "robot_mix", 0);
+                    g_fx.radio = json_find_int(st, "radio", 0);
+                    g_fx.echo_ms = json_find_int(st, "echo_ms", 120);
+                    g_fx.echo_mix = json_find_int(st, "echo_mix", 0);
+                    g_fx.drive = json_find_int(st, "drive", 0);
+                    std::snprintf(g_fx.name, sizeof(g_fx.name), "%s", kFxFactoryNames[i]);
+                }
+                show_toast(kFxFactoryNames[i]);
+                return;
+            }
+        }
+        if (my >= 510 && my <= 554) {
+            if (mx >= 210 && mx <= 550) {
+                toggle_mic_preview();
+                return;
+            }
+            if (mx >= 566 && mx <= 906) {
+                post_fx("{\"preset\":\"Normal\"}");
+                g_fx.enabled = false; g_fx.pitch = g_fx.robot_hz = g_fx.robot_mix = g_fx.radio = g_fx.echo_mix = g_fx.drive = 0;
+                std::snprintf(g_fx.name, sizeof(g_fx.name), "Normal");
+                show_toast("Voz normal");
+                return;
+            }
+        }
+        for (int i = 0; i < 5; ++i) {
+            int ry = 616 + i * 62;
+            if (my >= ry + 6 && my <= ry + 44) {
+                int dir = 0;
+                if (mx >= 688 && mx <= 782) dir = -1;
+                else if (mx >= 796 && mx <= 890) dir = 1;
+                if (dir != 0) {
+                    if (i == 0) { g_fx.pitch += dir * 100; if (g_fx.pitch < -1200) g_fx.pitch = -1200; if (g_fx.pitch > 1200) g_fx.pitch = 1200; }
+                    else if (i == 1) { g_fx.robot_hz += dir * 15; if (g_fx.robot_hz < 0) g_fx.robot_hz = 0; if (g_fx.robot_hz > 200) g_fx.robot_hz = 200; g_fx.robot_mix = g_fx.robot_hz > 0 ? 75 : 0; }
+                    else if (i == 2) { g_fx.radio += dir * 15; if (g_fx.radio < 0) g_fx.radio = 0; if (g_fx.radio > 100) g_fx.radio = 100; }
+                    else if (i == 3) { g_fx.echo_mix += dir * 15; if (g_fx.echo_mix < 0) g_fx.echo_mix = 0; if (g_fx.echo_mix > 100) g_fx.echo_mix = 100; }
+                    else if (i == 4) { g_fx.drive += dir * 15; if (g_fx.drive < 0) g_fx.drive = 0; if (g_fx.drive > 100) g_fx.drive = 100; }
+                    sync_fx_params();
+                    return;
+                }
+            }
+        }
+        if (my >= 268 && my <= 306) {
+            if (mx >= 1062 && mx <= 1134) { g_fx.sb_vol = g_fx.sb_vol > 10 ? g_fx.sb_vol - 10 : 0; char b[48]; std::snprintf(b, sizeof(b), "{\"sb_vol\":%d}", g_fx.sb_vol); post_fx(b); return; }
+            if (mx >= 1144 && mx <= 1216) { g_fx.sb_vol = g_fx.sb_vol < 190 ? g_fx.sb_vol + 10 : 200; char b[48]; std::snprintf(b, sizeof(b), "{\"sb_vol\":%d}", g_fx.sb_vol); post_fx(b); return; }
+            if (mx >= 1232 && mx <= 1452) { g_fx.sb_monitor = !g_fx.sb_monitor; char b[48]; std::snprintf(b, sizeof(b), "{\"sb_monitor\":%d}", g_fx.sb_monitor ? 1 : 0); post_fx(b); return; }
+            if (mx >= 1468 && mx <= 1710) { (void)plnk_http_post("/api/fx/sound/stop", "{}", rep, sizeof(rep)); show_toast("Sonido detenido"); return; }
+        }
+        int max_show = g_fx.sound_count < 16 ? g_fx.sound_count : 16;
+        for (int i = 0; i < max_show; ++i) {
+            int sx = 952 + (i % 2) * 384, sy = 326 + (i / 2) * 74;
+            if (mx >= sx && mx <= sx + 368 && my >= sy && my <= sy + 60) {
+                char b[96]; std::snprintf(b, sizeof(b), "{\"id\":\"%s\"}", g_fx.sounds[i].id);
+                (void)plnk_http_post("/api/fx/sound/play", b, rep, sizeof(rep));
+                show_toast(g_fx.sounds[i].label);
+                return;
+            }
+        }
+        return;
     }
     if (g_osk_mode != 0) {
         if (g_osk_mode == 1 && mx >= 1248 && mx <= 1440 && my >= 262 && my <= 302) {
@@ -3808,6 +5023,22 @@ void handle_cursor_click(int mx, int my) noexcept {
         return;
     }
     if (studio::open) { studio::studio_click(mx, my); return; }
+    if (g_upd_modal) {
+        const bool armed_busy = g_upd_install_armed && (g_upd_phase == 1 || g_upd_phase == 2 || g_upd_phase == 3);
+        const bool show_actions = g_upd_phase != 3 && !armed_busy;
+        if (show_actions && my >= 826 && my <= 878) {
+            if (g_upd_phase == 1) {
+                if (mx >= 480 && mx <= 740) { g_upd_modal = false; return; }
+            } else if (g_upd_can_ota) {
+                if (mx >= 480 && mx <= 840) { start_ota_install(); return; }
+                if (mx >= 864 && mx <= 1124) { g_upd_modal = false; return; }
+            } else if (mx >= 480 && mx <= 740) {
+                g_upd_modal = false;
+                return;
+            }
+        }
+        return;
+    }
     if (g_confirm_logout) {
         if (my >= 560 && my <= 608) {
             if (mx >= 704 && mx <= 924) { sign_out_confirmed(); return; }
@@ -3853,9 +5084,15 @@ void handle_cursor_click(int mx, int my) noexcept {
         }
         return;
     }
-    if (g_live.daemon_ok && my >= 41 && my <= 77) {
+    if (g_live.daemon_ok && my >= 36 && my <= 82) {
         if (mx >= 1140 && mx <= 1268) { toggle_mute(); return; }
         if (mx >= 1278 && mx <= 1406) { toggle_deaf(); return; }
+        if (g_upd_btn_w > 0 && mx >= g_upd_btn_x && mx <= g_upd_btn_x + g_upd_btn_w) {
+            show_toast("Comprobando...");
+            flush_ui_now();
+            request_github_update_check(true, true);
+            return;
+        }
     }
     if (my >= 32 && my < 86 && mx >= 420 && mx < 1020 && (mx-420)%150<144) {
         int ti = (mx - 420) / 150;
@@ -3951,14 +5188,47 @@ void handle_cursor_click(int mx, int my) noexcept {
             }
         }
     } else if (g_tab == 2) {
-        if (current_session[0]) {
-            const PartyItem *cur_party = nullptr;
-            if (current_session[0]) {
-                for (int pi = 0; pi < g_party_count; ++pi)
-                    if (!std::strcmp(g_parties[pi].sid, current_session)) { cur_party = &g_parties[pi]; break; }
+        char rep[256]{};
+        auto post_fx = [&](const char *body) { (void)plnk_http_post("/api/fx/params", body, rep, sizeof(rep)); };
+        auto sync_fx = [&]() {
+            char b[256];
+            g_fx.enabled = (g_fx.pitch != 0 || g_fx.robot_mix != 0 || g_fx.radio != 0 || g_fx.echo_mix != 0 || g_fx.drive != 0 || g_fx.reverb != 0);
+            std::snprintf(g_fx.name, sizeof(g_fx.name), "%s", g_fx.enabled ? "Personalizado" : "Normal");
+            std::snprintf(b, sizeof(b),
+                "{\"enabled\":%d,\"name\":\"%s\",\"pitch\":%d,\"robot_hz\":%d,\"robot_mix\":%d,"
+                "\"radio\":%d,\"echo_ms\":%d,\"echo_mix\":%d,\"drive\":%d,\"reverb\":%d}",
+                g_fx.enabled ? 1 : 0, g_fx.name, g_fx.pitch, g_fx.robot_hz, g_fx.robot_mix,
+                g_fx.radio, g_fx.echo_ms, g_fx.echo_mix, g_fx.drive, g_fx.reverb);
+            post_fx(b);
+        };
+
+        /* 1. Top compact control bar (y=133..177) */
+        if (my >= 130 && my <= 180) {
+            if (mx >= 562 && mx <= 758) { cycle_out(); return; }
+            if (mx >= 874 && mx <= 916) { step_volume(-10); return; }
+            if (mx >= 922 && mx <= 964) { step_volume(10); return; }
+            if (mx >= 1080 && mx <= 1122) { step_mic_gain(-10); return; }
+            if (mx >= 1128 && mx <= 1170) { step_mic_gain(10); return; }
+            if (mx >= 1188 && mx <= 1398 && selected_stream() != nullptr) { watch_video(); return; }
+            if (mx >= 1412 && mx <= 1588) { show_toast("Actualizando..."); flush_ui_now(); fetch_parties(false, "__fast__"); sync_session(); fetch_fx_state(); stream_index = 0; return; }
+            if (mx >= 1602 && mx <= 1842) {
+                if (current_session[0]) leave_current_party();
+                else voice_action();
+                return;
             }
-            int mtotal = 0;
-            int slot_peer[17];
+        }
+
+        if (g_room_size>3 && my>=228 && my<266 && mx>=650 && mx<764) {
+            if (mx<704 && g_scroll_p>0) --g_scroll_p;
+            if (mx>=710 && g_scroll_p<g_room_size-3) ++g_scroll_p;
+            return;
+        }
+        /* 2. Left panel: Participants (3 rows: y=278 + k*114) */
+        if (current_session[0] && mx >= 84 && mx <= 764 && my >= 278 && my < 620) {
+            const PartyItem *cur_party = nullptr;
+            for (int pi = 0; pi < g_party_count; ++pi)
+                if (!std::strcmp(g_parties[pi].sid, current_session)) { cur_party = &g_parties[pi]; break; }
+            int mtotal = 0, slot_peer[17];
             for (int s = 0; s < 17; ++s) slot_peer[s] = -1;
             if (g_live.online_id[0]) slot_peer[mtotal++] = -2;
             int remote_seen = 0;
@@ -3969,49 +5239,108 @@ void handle_cursor_click(int mx, int my) noexcept {
                     remote_seen++;
                 }
             }
-            while (remote_seen < g_peer_count && mtotal < 17) {
-                slot_peer[mtotal++] = remote_seen++;
-            }
-            for (int k = 0; k < 4 && k + g_scroll_p < mtotal; ++k) {
-                int pidx = slot_peer[k + g_scroll_p];
-                int x = mx - (744 + (k % 2) * 548);
-                int y = my - (576 + (k / 2) * 124);
-                if (y >= 62 && y < 100) {
+            while (remote_seen < g_peer_count && mtotal < 17) slot_peer[mtotal++] = remote_seen++;
+            for (int k = 0; k < 3 && k + g_scroll_p < mtotal; ++k) {
+                int y0 = 278 + k * 114;
+                if (my >= y0 + 54 && my <= y0 + 90) {
+                    int pidx = slot_peer[k + g_scroll_p];
+                    int rx = mx - 84;
                     if (pidx == -2) {
-                        if (x >= 166 && x < 220) { step_mic_gain(-10); return; }
-                        if (x >= 228 && x < 282) { step_mic_gain(10); return; }
-                        if (x >= 292 && x < 512) { toggle_mute(); return; }
+                        if (rx >= 390 && rx <= 438) { step_mic_gain(-10); return; }
+                        if (rx >= 446 && rx <= 494) { step_mic_gain(10); return; }
+                        if (rx >= 504 && rx <= 666) { toggle_mute(); return; }
                     } else if (pidx >= 0 && pidx < g_peer_count) {
-                        if (x >= 166 && x < 220) { adjust_peer(pidx, -10); return; }
-                        if (x >= 228 && x < 282) { adjust_peer(pidx, 10); return; }
-                        if (x >= 292 && x < 512) { adjust_peer(pidx, 0); return; }
+                        if (rx >= 390 && rx <= 438) { adjust_peer(pidx, -10); return; }
+                        if (rx >= 446 && rx <= 494) { adjust_peer(pidx, 10); return; }
+                        if (rx >= 504 && rx <= 666) { adjust_peer(pidx, 0); return; }
                     }
                 }
             }
         }
-        if (my>=216 && my<=260) {
-            if(current_session[0] && mx>=796 && mx<=984) { leave_current_party(); return; }
-            if(mx>=1000 && mx<=1160) { show_toast("Actualizando..."); flush_ui_now(); fetch_parties(false, "__fast__"); sync_session(); stream_index=0; }
-            if(mx>=1176 && mx<=1356) {
-                int cur_streams = 0;
-                for (int pi = 0; pi < g_party_count; ++pi)
-                    if (current_session[0] && !std::strcmp(g_parties[pi].sid, current_session)) { cur_streams = g_parties[pi].count; break; }
-                if (cur_streams > 1) ++stream_index;
+
+        if (filter_click(mx,my,true)) return;
+        /* 3. Left panel bottom: Quick Live Voice Tweak + Test FX + Save Profile */
+        for (int i = 0; i < 4; ++i) {
+            int qx = 84 + (i % 2) * 348, qy = 686 + (i / 2) * 58;
+            if (my >= qy + 6 && my <= qy + 40) {
+                int dir = 0;
+                if (mx >= qx + 224 && mx <= qx + 268) dir = -1;
+                else if (mx >= qx + 276 && mx <= qx + 320) dir = 1;
+                if (dir != 0) {
+                    if (i == 0) { g_fx.pitch += dir * 100; if (g_fx.pitch < -1200) g_fx.pitch = -1200; if (g_fx.pitch > 1200) g_fx.pitch = 1200; }
+                    else if (i == 1) { g_fx.reverb += dir * 15; if (g_fx.reverb < 0) g_fx.reverb = 0; if (g_fx.reverb > 100) g_fx.reverb = 100; }
+                    else if (i == 2) { g_fx.radio += dir * 15; if (g_fx.radio < 0) g_fx.radio = 0; if (g_fx.radio > 100) g_fx.radio = 100; }
+                    else if (i == 3) { g_fx.echo_mix += dir * 15; if (g_fx.echo_mix < 0) g_fx.echo_mix = 0; if (g_fx.echo_mix > 100) g_fx.echo_mix = 100; }
+                    sync_fx();
+                    return;
+                }
             }
-            if(mx>=1372 && mx<=1832 && selected_stream() != nullptr) watch_video();
+        }
+        if (my >= 814 && my <= 860) {
+            if (mx >= 84 && mx <= 416) {
+                toggle_mic_preview();
+                return;
+            }
+            if (mx >= 432 && mx <= 764) {
+                g_osk_mode = 5; g_osk_row = 1; g_osk_col = 0; g_osk_buf[0] = '\0'; g_osk_pos = 0; g_show_cursor = false;
+                return;
+            }
+        }
+
+        if (my>=228 && my<266) {
+            if (mx>=846 && mx<1036) { g_fx.personal=false; return; }
+            if (mx>=1048 && mx<1238) {
+                g_fx.personal=true;
+                if (!fetch_fx_state()) show_toast("No se pudieron actualizar los perfiles");
+                return;
+            }
+            if (g_fx.personal && g_fx.profile_count>8 &&
+                ((mx>=1480 && mx<1528)||(mx>=1596 && mx<1644))) {
+                step_page(g_fx.profile_page,mx<1528?-1:1,2);
+                return;
+            }
+        }
+        const char *chosen = nullptr;
+        if (mx>=1660 && mx<1834 && my>=228 && my<266) chosen="Normal";
+        for (int i=0;i<8;++i) {
+            int px=846+(i%4)*250, py=280+(i/4)*56;
+            if (mx<px || mx>=px+236 || my<py || my>=py+44) continue;
+            int idx=g_fx.profile_page*8+i;
+            if (!g_fx.personal) chosen=kFxFactoryNames[i];
+            else if (idx<g_fx.profile_count) chosen=g_fx.profiles[idx];
+        }
+        if (chosen) {
+            char name[32], escaped[64], b[96];
+            std::snprintf(name,sizeof(name),"%s",chosen);
+            if (!escape_chat_text(name,escaped,sizeof(escaped))) { show_toast("Nombre no válido"); return; }
+            std::snprintf(b,sizeof(b),"{\"preset\":\"%s\"}",escaped);
+            if (plnk_http_post("/api/fx/params",b,rep,sizeof(rep)) || !fetch_fx_state() ||
+                std::strcmp(name,g_fx.name)) show_toast("No se pudo aplicar el perfil");
+            else show_toast(name);
             return;
         }
-        if (my >= 434 && my <= 470) {
-            if (mx >= 1396 && mx <= 1500) { step_mic_gain(-10); return; }
-            if (mx >= 1510 && mx <= 1614) { step_mic_gain(10); return; }
-            if (mx >= 1636 && mx <= 1726) { step_volume(-10); return; }
-            if (mx >= 1736 && mx <= 1832) { step_volume(10); return; }
+
+        if (my>=420 && my<456 && ((mx>=992 && mx<1040)||(mx>=1108 && mx<1156))) {
+            step_page(g_fx.sound_page,mx<1040?-1:1,page_count(g_fx.sound_count,12));
+            return;
         }
-        for (int i = 0; i < 4; ++i) {
-            int x = 88 + i * 444;
-            if (mx >= x && mx <= x + 420 && my >= 292 && my <= 412) {
-                if (i == 0) cycle_mode(); else if (i == 1) cycle_out(); else if (i == 2) toggle_mute();
-                else voice_action();
+        /* 5. Right panel bottom: Soundboard controls + 12 big sound pads */
+        if (my >= 420 && my <= 456) {
+            if (mx >= 1264 && mx <= 1306) { g_fx.sb_vol = g_fx.sb_vol > 10 ? g_fx.sb_vol - 10 : 0; char b[48]; std::snprintf(b, sizeof(b), "{\"sb_vol\":%d}", g_fx.sb_vol); post_fx(b); return; }
+            if (mx >= 1312 && mx <= 1354) { g_fx.sb_vol = g_fx.sb_vol < 190 ? g_fx.sb_vol + 10 : 200; char b[48]; std::snprintf(b, sizeof(b), "{\"sb_vol\":%d}", g_fx.sb_vol); post_fx(b); return; }
+            if (mx >= 1370 && mx <= 1538) { g_fx.sb_monitor = !g_fx.sb_monitor; char b[48]; std::snprintf(b, sizeof(b), "{\"sb_monitor\":%d}", g_fx.sb_monitor ? 1 : 0); post_fx(b); return; }
+            if (mx >= 1552 && mx <= 1680) { (void)plnk_http_post("/api/fx/sound/stop", "{}", rep, sizeof(rep)); return; }
+            if (mx >= 1694 && mx <= 1834) { fetch_fx_state(); show_toast("Actualizando..."); return; }
+        }
+        const int first_pad = g_fx.sound_page * 12;
+        int max_pads = g_fx.sound_count - first_pad;
+        if (max_pads > 12) max_pads = 12;
+        for (int i = 0; i < max_pads; ++i) {
+            int sx = 846 + (i % 3) * 334, sy = 476 + (i / 3) * 114;
+            if (mx >= sx && mx <= sx + 318 && my >= sy && my <= sy + 96) {
+                char b[96]; std::snprintf(b, sizeof(b), "{\"id\":\"%s\"}", g_fx.sounds[first_pad+i].id);
+                (void)plnk_http_post("/api/fx/sound/play", b, rep, sizeof(rep));
+                show_toast(g_fx.sounds[first_pad+i].label);
                 return;
             }
         }
@@ -4068,14 +5397,9 @@ void handle_cursor_click(int mx, int my) noexcept {
                 show_toast(g_music_enabled?"Música activada":"Música silenciada");
                 return;
             }
-#ifdef PLNK_EMBEDDED
-            if(mx>=712 && mx<=916){
-                plnk_audio_probe_mic();
-                show_toast("Habla durante la prueba del micrófono");
-                return;
-            }
-#endif
+            if(mx>=712 && mx<=916){toggle_mic_preview();return;}
         }
+        if (filter_click(mx,my,false)) return;
         if (my >= 864 && my <= 904) {
             if (mx >= 88 && mx <= 198) { step_volume(-10); return; }
             if (mx >= 212 && mx <= 322) { step_volume(10); return; }
@@ -4094,6 +5418,7 @@ void handle_cursor_click(int mx, int my) noexcept {
                 char r[256]; if (plnk_http_post("/api/psn/login", "{}", r, sizeof(r))) { show_toast("No se pudo renovar la sesión"); return; } fetch_live(); reload_session=true; show_toast(g_live.logged_in?"Sesión revalidada":"Comprobando la sesión"); return; }
             if (mx >= 1226 && mx <= 1436) { g_osk_mode = 3; g_osk_row = 1; g_osk_col = 0; g_osk_buf[0] = '\0'; g_show_cursor = false; return; }
             if (mx >= 1452 && mx <= 1632) { g_confirm_logout = true; return; }
+            if (mx >= 1646 && mx <= 1836) { show_toast("Comprobando..."); flush_ui_now(); request_github_update_check(true, true); return; }
         }
     }
 }
@@ -4339,7 +5664,7 @@ int main() {
                 // Smooth pixel scrolling inside Chats messages panel (zero stepped jumps)
                 int ry_raw = static_cast<int>(s.right_y) - 128;
                 float ry_str = Motion::strength(static_cast<float>(ry_raw < 0 ? -ry_raw : ry_raw));
-                if (g_tab == 1 && ry_str > 0.0f && !g_osk_mode && g_profile_idx<0 && g_confirm_group_idx<0 && !g_confirm_logout) {
+                if (!g_upd_modal && !studio::open && g_tab == 1 && ry_str > 0.0f && !g_osk_mode && g_profile_idx<0 && g_confirm_group_idx<0 && !g_confirm_logout) {
                     bool over_chats = g_show_cursor ? (g_mx < 626) : (g_col == 0);
                     if (!over_chats) {
                         float delta = (ry_raw < 0 ? 1.0f : -1.0f) * (2.5f + 22.0f * ry_str * ry_str) * (dt * 60.0f);
@@ -4349,7 +5674,14 @@ int main() {
                     }
                 }
                 int dir = motion.scroll(ry_raw, dt);
-                if (dir && !g_osk_mode && g_profile_idx<0 && g_confirm_group_idx<0 && !g_confirm_logout) {
+                if (dir && g_upd_modal && !g_osk_mode) {
+                    const int last = g_upd_line_count > 15 ? g_upd_line_count-15 : 0;
+                    g_upd_scroll += dir;
+                    if (g_upd_scroll < 0) g_upd_scroll = 0;
+                    if (g_upd_scroll > last) g_upd_scroll = last;
+                    ui_dirty = true;
+                }
+                if (dir && !g_upd_modal && !studio::open && !g_osk_mode && g_profile_idx<0 && g_confirm_group_idx<0 && !g_confirm_logout) {
                     if (g_tab == 0) {
                         bool over_left = g_show_cursor ? (g_mx < 954) : (g_col == 0);
                         if (over_left && g_show_cursor && g_my<388 && g_party_count>2) { first_party+=dir; if(first_party<0) first_party=0; if(first_party>g_party_count-2) first_party=g_party_count-2; }
@@ -4360,8 +5692,17 @@ int main() {
                         bool over_chats = g_show_cursor ? (g_mx < 626) : (g_col == 0);
                         if (over_chats) { g_scroll_c += dir; if (g_scroll_c < 0) g_scroll_c = 0; if (g_scroll_c > g_vis_group_count - 10) g_scroll_c = g_vis_group_count > 10 ? g_vis_group_count - 10 : 0; ui_dirty = true; }
                     } else if (g_tab == 2) {
-                        g_scroll_p += dir;
-                        if (g_scroll_p < 0) g_scroll_p = 0;
+                        if (g_show_cursor && g_mx>=816 && g_my>=210 && g_my<404) {
+                            if (g_fx.personal && g_fx.profile_count>8) g_fx.profile_page=dir>0?1:0;
+                        } else if (g_show_cursor && g_mx>=816 && g_my>=404) {
+                            int pages=page_count(g_fx.sound_count,12);
+                            if (dir>0 && g_fx.sound_page+1<pages) ++g_fx.sound_page;
+                            if (dir<0 && g_fx.sound_page>0) --g_fx.sound_page;
+                        } else {
+                            g_scroll_p+=dir;
+                            if (g_scroll_p>g_room_size-3) g_scroll_p=g_room_size-3;
+                            if (g_scroll_p<0) g_scroll_p=0;
+                        }
                         ui_dirty = true;
                     }
                 }
@@ -4438,9 +5779,39 @@ int main() {
                     }
                 }
                 else if (g_show_cursor && (hit & kBtnCross)) { handle_cursor_click(g_mx, g_my); ui_dirty = true; }
+                else if (g_upd_modal) {
+                    constexpr int kVisNotes = 15;
+                    const int max_note_scroll = g_upd_line_count > kVisNotes ? g_upd_line_count - kVisNotes : 0;
+                    if (hit & (kBtnUp | kBtnDown | kBtnL1 | kBtnR1)) {
+                        if (hit & kBtnUp) --g_upd_scroll;
+                        if (hit & kBtnDown) ++g_upd_scroll;
+                        if (hit & kBtnL1) g_upd_scroll -= kVisNotes;
+                        if (hit & kBtnR1) g_upd_scroll += kVisNotes;
+                        if (g_upd_scroll > max_note_scroll) g_upd_scroll = max_note_scroll;
+                        if (g_upd_scroll < 0) g_upd_scroll = 0;
+                        ui_dirty = true;
+                    } else {
+                        const bool armed_busy = g_upd_install_armed && (g_upd_phase == 1 || g_upd_phase == 2 || g_upd_phase == 3);
+                        const bool show_actions = g_upd_phase != 3 && !armed_busy;
+                        if (show_actions && g_upd_phase == 1) {
+                            if (hit & (kBtnCross | kBtnCircle)) { g_upd_modal = false; ui_dirty = true; }
+                        } else if (show_actions) {
+                            if (hit & (kBtnLeft | kBtnRight)) { if (g_upd_can_ota) g_upd_modal_btn ^= 1; ui_dirty = true; }
+                            else if (hit & kBtnCircle) { g_upd_modal = false; ui_dirty = true; }
+                            else if (hit & kBtnCross) {
+                                if (g_upd_can_ota && g_upd_modal_btn == 0) start_ota_install();
+                                else g_upd_modal = false;
+                                ui_dirty = true;
+                            }
+                        }
+                    }
+                }
                 else if (g_confirm_logout) {
                     if (hit & kBtnCross) { sign_out_confirmed(); ui_dirty = true; }
                     else if (hit & kBtnCircle) { g_confirm_logout = false; ui_dirty = true; }
+                } else if (g_fx.open) {
+                    if (hit & kBtnCircle) { g_fx.open = false; ui_dirty = true; }
+                    else if (hit & kBtnCross) { handle_cursor_click(g_mx, g_my); ui_dirty = true; }
                 } else if (g_profile_idx >= 0) {
                     if (g_profile_confirm != 0) {
                         if (hit & kBtnCircle) { g_profile_confirm = 0; ui_dirty = true; }
@@ -4478,6 +5849,10 @@ int main() {
                     else if (hit & kBtnCircle) { g_confirm_group_idx = -1; ui_dirty = true; }
                 } else {
                     if (hit & kBtnCircle) { if(g_header_focus>=0) { g_header_focus=-1; ui_dirty=true; } else { g_tab=0; g_col=g_sel=0; g_header_focus=-1; g_show_cursor=false; ui_dirty=true; } }
+                    if (g_tab==2 && !watching && !movie_path[0] && (hit&(kBtnL2|kBtnR2)) && !(hit&(kBtnL1|kBtnR1))) {
+                        sound_trigger(hit);
+                        ui_dirty=true;
+                    }
                     if (hit & kBtnL1) { g_header_focus=-1; g_tab = (g_tab + 3) % 4; g_sel = 0; g_col = 0; if (g_tab==3) g_sel=g_theme; if (g_tab == 1 && g_vis_group_count > 0 && !loaded_group[0]) { g_scroll_c=g_cur_chat<10?0:g_cur_chat-9; fetch_msgs(g_cur_chat); } ui_dirty = true; }
                     if (hit & kBtnR1) { g_header_focus=-1; g_tab = (g_tab + 1) % 4; g_sel = 0; g_col = 0; if (g_tab==3) g_sel=g_theme; if (g_tab == 1 && g_vis_group_count > 0 && !loaded_group[0]) { g_scroll_c=g_cur_chat<10?0:g_cur_chat-9; fetch_msgs(g_cur_chat); } ui_dirty = true; }
                     if (hit & kBtnSquare) { toggle_mute(); ui_dirty = true; }
@@ -4487,7 +5862,7 @@ int main() {
                         ui_dirty = true;
                     }
 #endif
-                    auto header_max = [&]() { return g_live.daemon_ok ? 6 : 4; };
+                    auto header_max = [&]() { return g_live.daemon_ok ? 7 : 4; };
                     if (g_header_focus >= 0) {
                         if (hit & kBtnLeft) { g_header_focus = (g_header_focus + header_max() - 1) % header_max(); ui_dirty = true; }
                         if (hit & kBtnRight) { g_header_focus = (g_header_focus + 1) % header_max(); ui_dirty = true; }
@@ -4497,6 +5872,7 @@ int main() {
                             if (g_header_focus < 4) { g_tab = g_header_focus; g_sel = 0; g_col = 0; if (g_tab==3) g_sel=g_theme; if (g_tab == 1 && g_vis_group_count > 0) { g_scroll_c=g_cur_chat<10?0:g_cur_chat-9; fetch_msgs(g_cur_chat); } g_header_focus = -1; }
                             else if (g_header_focus == 4) toggle_mute();
                             else if (g_header_focus == 5) toggle_deaf();
+                            else if (g_header_focus == 6) { show_toast("Comprobando..."); flush_ui_now(); request_github_update_check(true, true); }
                             ui_dirty = true;
                         }
                     } else if (g_tab == 0) {
@@ -4557,80 +5933,40 @@ int main() {
                         if ((hit & kBtnCross) && g_cur_chat>=0 && g_cur_chat<g_vis_group_count) { g_osk_mode = 1; g_osk_row = 1; g_osk_col = 0; g_osk_buf[0] = '\0'; g_show_cursor = false; ui_dirty = true; }
                     } else if (g_tab == 2) {
                         if (hit & kBtnTriangle) { toggle_deaf(); ui_dirty = true; }
-                        auto vclamp=[&](){ int pa=g_peer_count*3; if(g_gfocus>=20 && g_gfocus-20>=pa) g_gfocus=pa>0?20:0; };
+                        if (g_c_count > 0 && (g_gfocus < 0 || g_gfocus >= g_c_count)) g_gfocus = 0;
                         if (hit & kBtnLeft) {
-                            if(g_gfocus<=3) g_gfocus=(g_gfocus+3)%4;
-                            else if(g_gfocus==4 && current_session[0]) g_gfocus=9;
-                            else if(g_gfocus==9) g_gfocus=6;
-                            else if(g_gfocus<=6) g_gfocus=4+((g_gfocus-4+2)%3);
-                            else if(g_gfocus==10) g_gfocus=8;
-                            else if(g_gfocus==11) g_gfocus=10;
-                            else if(g_gfocus==7) g_gfocus=11;
-                            else if(g_gfocus==8) g_gfocus=7;
-                            else { int i=g_gfocus-20; g_gfocus=20+(i%3==0?i+2:i-1); }
-                            ui_dirty=true;
+                            int nx = move_spatial_focus(g_gfocus, -1, 0);
+                            if (nx >= 0) g_gfocus = nx;
+                            ui_dirty = true;
                         } else if (hit & kBtnRight) {
-                            if(g_gfocus<=3) g_gfocus=(g_gfocus+1)%4;
-                            else if(g_gfocus==6 && current_session[0]) g_gfocus=9;
-                            else if(g_gfocus==9) g_gfocus=4;
-                            else if(g_gfocus<=6) g_gfocus=4+((g_gfocus-4+1)%3);
-                            else if(g_gfocus==10) g_gfocus=11;
-                            else if(g_gfocus==11) g_gfocus=7;
-                            else if(g_gfocus==7) g_gfocus=8;
-                            else if(g_gfocus==8) g_gfocus=10;
-                            else { int i=g_gfocus-20; g_gfocus=20+(i%3==2?i-2:i+1); }
-                            ui_dirty=true;
+                            int nx = move_spatial_focus(g_gfocus, 1, 0);
+                            if (nx >= 0) g_gfocus = nx;
+                            ui_dirty = true;
                         } else if (hit & kBtnUp) {
-                            if(g_gfocus>=20) { int col=(g_gfocus-20)%3; g_gfocus=(col==0)?10:(col==1?7:8); }
-                            else if(g_gfocus==10) g_gfocus=0;
-                            else if(g_gfocus==11) g_gfocus=1;
-                            else if(g_gfocus==7) g_gfocus=2;
-                            else if(g_gfocus==8) g_gfocus=3;
-                            else if(g_gfocus<=3) g_gfocus=4+(g_gfocus<2?0:(g_gfocus==2?1:2));
-                            else if(g_gfocus==9) g_header_focus=g_tab;
-                            else g_header_focus=g_tab;
-                            ui_dirty=true;
+                            int nx = move_spatial_focus(g_gfocus, 0, -1);
+                            if (nx >= 0) g_gfocus = nx;
+                            else g_header_focus = g_tab;
+                            ui_dirty = true;
                         } else if (hit & kBtnDown) {
-                            if(g_gfocus==9) g_gfocus=0;
-                            else if(g_gfocus>=4 && g_gfocus<=6) g_gfocus=(g_gfocus==4?0:(g_gfocus==5?1:3));
-                            else if(g_gfocus<=3) g_gfocus=(g_gfocus==0?10:(g_gfocus==1?11:(g_gfocus==2?7:8)));
-                            else if(g_gfocus==10 || g_gfocus==11 || g_gfocus==7 || g_gfocus==8) { if(g_peer_count>0) g_gfocus=20+((g_gfocus==8)?2:0); }
-                            else { int i=g_gfocus-20, row=i/3, col=i%3; if(row+1<g_peer_count) g_gfocus=20+(row+1)*3+col; }
-                            ui_dirty=true;
+                            int nx = move_spatial_focus(g_gfocus, 0, 1);
+                            if (nx >= 0) g_gfocus = nx;
+                            ui_dirty = true;
                         }
-                        vclamp();
-                        if (!watching && (hit & kBtnCross)) {
-                            if (g_gfocus == 0) cycle_mode();
-                            else if (g_gfocus == 1) cycle_out();
-                            else if (g_gfocus == 2) toggle_mute();
-                            else if (g_gfocus == 3) voice_action();
-                            else if (g_gfocus == 4) { show_toast("Actualizando..."); flush_ui_now(); fetch_parties(false, "__fast__"); sync_session(); stream_index=0; }
-                            else if (g_gfocus == 5) {
-                                int cur_streams = 0;
-                                for (int pi = 0; pi < g_party_count; ++pi)
-                                    if (current_session[0] && !std::strcmp(g_parties[pi].sid, current_session)) { cur_streams = g_parties[pi].count; break; }
-                                if (cur_streams > 1) ++stream_index;
-                            }
-                            else if (g_gfocus == 6) { if (selected_stream() != nullptr) watch_video(); }
-                            else if (g_gfocus == 9 && current_session[0]) leave_current_party();
-                            else if (g_gfocus == 10) step_mic_gain(-10);
-                            else if (g_gfocus == 11) step_mic_gain(10);
-                            else if (g_gfocus == 7) step_volume(-10);
-                            else if (g_gfocus == 8) step_volume(10);
-                            else if (g_gfocus >= 20) { int i=g_gfocus-20,p=i/3,a=i%3; if(p<g_peer_count){ if(a==0)adjust_peer(p,-10); else if(a==1)adjust_peer(p,10); else adjust_peer(p,0);} }
+                        if (!watching && (hit & kBtnCross) && g_c_count > 0 && g_gfocus >= 0 && g_gfocus < g_c_count) {
+                            const auto &ft = g_c_targets[g_gfocus];
+                            handle_cursor_click(ft.x + ft.w / 2, ft.y + ft.h / 2);
                             ui_dirty = true;
                         }
                     } else {
                         if(hit & kBtnTriangle){ studio::begin(); ui_dirty=true; }
                         else if(hit & (kBtnLeft|kBtnRight|kBtnUp|kBtnDown)) {
-                            int row=0; constexpr int first[]={0,4,8,13,16,20,24,27}; while(row<5 && g_sel>=first[row+1]) ++row;
-                            if((hit&kBtnUp) && row==0) g_header_focus=g_tab;
+                            if((hit&kBtnUp) && g_sel<4) g_header_focus=g_tab;
                             else g_sel=setting_move(g_sel,!!(hit&kBtnRight)-!!(hit&kBtnLeft),!!(hit&kBtnDown)-!!(hit&kBtnUp));
                             ui_dirty=true;
                         }
                         if(!studio::open && (hit & kBtnCross)) {
                             if(g_sel<8) handle_cursor_click(110+438*(g_sel%4),290+116*(g_sel/4));
-                            else if(g_sel<27) { auto box=controls[g_sel-8]; handle_cursor_click(box.x+box.w/2,box.y+box.h/2); }
+                            else if(g_sel<setting_count) { auto box=controls[g_sel-8]; handle_cursor_click(box.x+box.w/2,box.y+box.h/2); }
                             ui_dirty=true;
                         }
                     }
@@ -4736,7 +6072,7 @@ int main() {
                 std::size_t n=0;
                 int ready=media_step(movie_path,32u*1024u*1024u,&movie_bytes,&n);
                 if(ready<0 || (ready && movie_begin(movie_bytes,static_cast<int>(n)))) {
-                    char msg[128], uilog[220];
+                    char msg[128], uilog[288];
                     if(ready<0) {
                         char d[64]=""; plnk_media_diag(d,sizeof(d));
                         char stbuf[512]="", lerr[96]="";
@@ -4858,7 +6194,9 @@ int main() {
             }
         }
         static std::uint64_t last_voice_stats_draw = 0;
-        if (now - last_live > 6000u || (!moving_stick && now - last_live >= (!g_live.daemon_ok ? 1500u : g_tab == 2 ? 100u : 2500u))) {
+        if (now - last_live > 6000u || (!moving_stick && now - last_live >= (!g_live.daemon_ok ? 1500u : (g_tab == 2 ? 100u : (g_upd_phase == 3 ? 400u : 2500u))))) {
+            const bool prev_monitor=g_fx.preview, prev_rn=g_fx.rnnoise;
+            const int prev_gate=g_fx.gate_db;
             last_live = now; int om = g_live.audio_mode, omu = g_live.muted, od = g_live.deafened, ov = g_live.voice_state, ovol = g_live.volume_pct, omic = g_live.mic_gain_pct;
             int online=g_live.logged_in, daemon=g_live.daemon_ok, hw=g_live.hw_muted;
             int output=g_live.out_port_type;
@@ -4890,6 +6228,28 @@ int main() {
             }
 #endif
             if(!g_live.daemon_ok || g_live.voice_state!=3) g_peer_count=0;
+            {
+                static bool s_boot_upd_done = false;
+                static std::uint64_t s_boot_at = 0;
+                if (!s_boot_at) s_boot_at = now;
+                if (!s_boot_upd_done && g_live.daemon_ok && now - s_boot_at >= 4500ULL) {
+                    s_boot_upd_done = true;
+                    request_github_update_check(false, false);
+                    ui_dirty = true;
+                }
+                if (g_upd_poll_pending && now >= g_upd_poll_next_ms) {
+                    if (poll_github_update_async(false, false)) ui_dirty = true;
+                }
+                if (g_upd_modal && (g_upd_phase == 1 || (g_upd_phase == 2 && g_upd_install_armed))) {
+                    static std::uint64_t s_last_ota_poll = 0;
+                    if (now - s_last_ota_poll >= 400ULL) {
+                        s_last_ota_poll = now;
+                        int prev_ph = g_upd_phase;
+                        poll_ota_status();
+                        if (g_upd_phase != prev_ph) ui_dirty = true;
+                    }
+                }
+            }
             if (g_joining_party) {
                 if (g_live.voice_state == 3) {
                     g_joining_party = false;
@@ -4908,6 +6268,7 @@ int main() {
             if(online!=g_live.logged_in || daemon!=g_live.daemon_ok || hw!=g_live.hw_muted ||
                output!=g_live.out_port_type || reload_session) ui_dirty=true;
             if(g_live.daemon_ok && !daemon) reload_session=true;
+            if ((g_tab==2 || g_tab==3) && (prev_rn!=g_fx.rnnoise || prev_monitor!=g_fx.preview || prev_gate!=g_fx.gate_db)) ui_dirty=true;
             if (om != g_live.audio_mode || omu != g_live.muted || od != g_live.deafened || ov != g_live.voice_state || ovol != g_live.volume_pct || omic != g_live.mic_gain_pct) ui_dirty = true;
             else if (g_tab == 2 && g_live.daemon_ok && g_osk_mode == 0 && g_confirm_group_idx<0 && !g_confirm_logout) {
                 static bool prev_self_speaking = false;
@@ -4967,9 +6328,8 @@ int main() {
             for (int i = 0; i < kMaxUiNotifs; ++i) {
                 const auto &u = g_ui_notifs[i];
                 if (!u.active) continue;
-                const int nw = 520, nh = 84;
-                const int nx = kW - 52 - nw;
-                const int ny = 108 + shown_n * (nh + 12);
+                if (g_tab==2 && i!=group_notice(now)) continue;
+                const auto [nx,ny,nw,nh]=notice_bounds(shown_n);
                 const std::uint64_t rem = (u.born_ms + u.dur_ms > now) ? (u.born_ms + u.dur_ms - now) : 0ULL;
                 const int bar_max = nw - 24;
                 int bar_w = u.dur_ms ? static_cast<int>((rem * static_cast<std::uint64_t>(bar_max)) / u.dur_ms) : 0;
@@ -4991,6 +6351,7 @@ int main() {
         }
         if(!ui_dirty && ribbon::ready && g_tab==0 && g_live.daemon_ok &&
            !g_osk_mode && !g_confirm_logout && g_confirm_group_idx<0 && g_profile_idx<0 &&
+           !g_upd_modal && !studio::open &&
            !photo && !watching && now-ribbon::last>=40){
             ribbon::render(now,false);
             auto fb=fbs[flip_idx^1];
@@ -5007,15 +6368,14 @@ int main() {
             (void)sceVideoOutSubmitFlip(video, flip_idx, 1, 1); (void)sceVideoOutWaitVblank(video); flip_idx ^= 1;
         } else if (spec_dirty && !cursor_dirty) {
             spec_dirty = false; std::uint8_t *cur_fb = fbs[flip_idx ^ 1];
-            render_spectrum_only(); blit_rect_fb(cur_fb, 88, 488, 1744, 16); blit_rect_fb(cur_fb, 88, 532, 610, 314);
+            render_spectrum_only(); blit_rect_fb(cur_fb, 410, 146, 136, 18);
             if (g_show_cursor) draw_cursor_fb(cur_fb, g_mx, g_my, studio::theme().cursor);
         } else if (cursor_dirty) {
             cursor_dirty = false; std::uint8_t *cur_fb = fbs[flip_idx ^ 1];
-            if (spec_dirty) { render_spectrum_only(); blit_rect_fb(cur_fb,88,488,1744,16); blit_rect_fb(cur_fb,88,532,610,314); spec_dirty=false; }
+            if (spec_dirty) { render_spectrum_only(); blit_rect_fb(cur_fb, 410, 146, 136, 18); spec_dirty = false; }
             blit_rect_fb(cur_fb, g_prev_mx, g_prev_my, 20, 22);
             if (g_show_cursor) draw_cursor_fb(cur_fb, g_mx, g_my, studio::theme().cursor);
             g_prev_mx = g_mx; g_prev_my = g_my;
         } else (void)sceKernelUsleep(4000);
     }
 }
-

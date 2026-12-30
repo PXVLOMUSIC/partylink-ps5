@@ -5,6 +5,7 @@
 #include "psn_config.h"
 #include "psn_web.h"
 #include "psn_webrtc.h"
+#include "psn_voice_fx.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -128,6 +129,7 @@ int main(void) {
     psn_config_t cfg;
     (void)psn_config_load(&cfg);
     psn_webrtc_set_mic_gain(cfg.mic_gain_pct);
+    psn_voice_fx_init();
     psn_api_init(&cfg);
     uint16_t web_port = parse_port(getenv("PSN_WEB_PORT"), cfg.web_port);
 
@@ -215,6 +217,7 @@ int main(void) {
     psn_api_clip_stream_stop();
     psn_api_share_stop();
     psn_api_voice_disconnect();
+    psn_voice_fx_shutdown();
     if (ctrl_thr_ok) {
         pthread_join(ctrl_tid, NULL);
     }

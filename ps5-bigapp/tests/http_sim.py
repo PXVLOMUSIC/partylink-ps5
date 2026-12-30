@@ -3,13 +3,24 @@ from pathlib import Path
 listener=socket.socket()
 listener.bind(('127.0.0.1',0))
 listener.listen()
+listener.settimeout(8)
 port=listener.getsockname()[1]
 subprocess.run(['cc','-DPLNK_DAEMON_PORT='+str(port), '-shared','-fPIC','src/http_local.c','-o','build/net-test.so'],check=True)
 lib=ctypes.CDLL('./build/net-test.so')
 def respond(payload,status,extra):
-    with listener.accept()[0] as c:
-        data=b''
-        while b'\r\n\r\n' not in data: data+=c.recv(1000)
+    # The first connection may be a daemon availability probe with no HTTP body.
+    while True:
+        c=listener.accept()[0]
+        c.settimeout(5)
+        first=c.recv(1000)
+        if first: break
+        c.close()
+    with c:
+        data=first
+        while b'\r\n\r\n' not in data:
+            chunk=c.recv(1000)
+            if not chunk: raise EOFError('incomplete HTTP header')
+            data+=chunk
         if data.startswith(b'POST') and not data.endswith(b'{}'): c.recv(2)
         c.sendall(b'HTTP/1.1 '+status+b' mock\r\nContent-Length: '+str(len(payload)+extra).encode()+b'\r\nConnection: close\r\n\r\n')
         try:

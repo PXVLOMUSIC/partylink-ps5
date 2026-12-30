@@ -8,6 +8,7 @@ void plnk_event(const char *,int);
 #include "audio_cave_abi.h"
 #include "net_log.h"
 #include "ps5_audio.h"
+#include "psn_voice_fx.h"
 #include "psn_http.h"
 #include "psn_share.h"
 #include "psn_web.h"
@@ -2674,8 +2675,30 @@ int psn_api_create_party_group_named(const char *group_id, const char *group_nam
             psn_http_free_response(&gr);
             net_log_printf("[psn] inviteGroup gid=%.16s found=%d members", group_id, n_acc);
 
+            /* 1. Try native PSN group invitation (invitationsToGroups) first so the voice party
+               links to the chat group and notifies ALL group members (even >15). */
+            int grp_inv_ok = 0;
+            {
+                char gurl_inv[256], gbody[320];
+                snprintf(gurl_inv, sizeof(gurl_inv),
+                         "https://m.np.playstation.com/api/sessionManager/v2/partySessions/%s/invitations", sid);
+                snprintf(gbody, sizeof(gbody),
+                         "{\"invitationType\":\"NORMAL\",\"invitations\":[],"
+                         "\"invitationsToGroups\":[{\"to\":{\"groupId\":\"%s\"}}]}",
+                         group_id);
+                psn_http_response_t gir;
+                int grc = psn_authed_req("POST", gurl_inv, NULL, gbody, &gir);
+                net_log_printf("[psn] inviteToGroup gid=%.16s status=%d body=%.120s",
+                               group_id, gir.status_code, gir.body ? gir.body : "");
+                if (grc == 0 && gir.status_code >= 200 && gir.status_code < 300) {
+                    grp_inv_ok = 1;
+                }
+                psn_http_free_response(&gir);
+            }
+
+            /* 2. Fallback: invite individual members if invitationsToGroups was rejected */
             char url[256], *body = (char *)malloc(1536);
-            if (body && n_acc > 0) {
+            if (!grp_inv_ok && body && n_acc > 0) {
                 size_t bpos = (size_t)snprintf(body, 1536, "{\"invitationType\":\"NORMAL\",\"invitations\":[");
                 for (int i = 0; i < n_acc; ++i) {
                     bpos += (size_t)snprintf(body + bpos, 1536 - bpos,
@@ -2687,7 +2710,7 @@ int psn_api_create_party_group_named(const char *group_id, const char *group_nam
                          "https://m.np.playstation.com/api/sessionManager/v2/partySessions/%s/invitations", sid);
                 psn_http_response_t ir;
                 int rc = psn_authed_req("POST", url, NULL, body, &ir);
-                net_log_printf("[psn] inviteGroup status=%d body=%.120s", ir.status_code, ir.body ? ir.body : "");
+                net_log_printf("[psn] inviteGroup fallback status=%d body=%.120s", ir.status_code, ir.body ? ir.body : "");
                 if (rc != 0 || ir.status_code < 200 || ir.status_code >= 300) {
                     snprintf(g_last_error, sizeof(g_last_error), "inviteGroup HTTP %d: %.120s",
                              ir.status_code, ir.body ? ir.body : "");
@@ -2735,7 +2758,7 @@ int psn_api_join_party(const char *session_id) {
 }
 
 void psn_api_mark_leaving(const char *session_id) {
-    ps5_audio_set_mode(AUDIO_MODE_IDLE);
+    psn_voice_fx_voice_route(AUDIO_MODE_IDLE);
     g_voice_active = 0;
     g_voice_party_id[0] = '\0';
     static const char empty[] = "{\"ok\":true,\"v2PartySessions\":[]}";
@@ -2790,6 +2813,8 @@ int psn_api_invite_party(const char *session_id, const char *account_id) {
     psn_http_response_t ir;
     int rc = psn_authed_req("POST", url, NULL, body, &ir);
     int ok = (rc == 0 && ir.status_code >= 200 && ir.status_code < 300);
+    net_log_printf("[psn] inviteParty sid=%.16s acc=%s status=%d body=%.120s",
+                   session_id, account_id, ir.status_code, ir.body ? ir.body : "");
     if (!ok) snprintf(g_last_error, sizeof(g_last_error), "invite HTTP %d %s", ir.status_code, ir.error);
     psn_http_free_response(&ir);
     pthread_mutex_unlock(&g_psn_lock);
@@ -3096,7 +3121,7 @@ static int voice_reconnect_locked(void) {
             psn_http_free_response(&ar);
             if (voice_http_ok(a_status)) {
                 psn_webrtc_mark_answered();
-                ps5_audio_set_mode(AUDIO_MODE_BRIDGE);
+                psn_voice_fx_voice_route(AUDIO_MODE_BRIDGE);
                 char cd4_json[320], cd4_b64[512], murl[256], pbody1[760], pbody2[736];
                 snprintf(cd4_json, sizeof(cd4_json),
                          "[\"\",\"AgAAAA==\",\"1\",\"0\",\"6.2.0\",\"0\",\"0\",\"0\",\"%s\\n%s\",\"\"]",
@@ -3598,7 +3623,7 @@ int psn_api_voice_connect(const char *session_id) {
         return -1;
     }
     psn_webrtc_mark_answered();
-    ps5_audio_set_mode(AUDIO_MODE_BRIDGE);
+    psn_voice_fx_voice_route(AUDIO_MODE_BRIDGE);
 
     /* Publicar bridgeId + peerId en customData4[8] y activar voz en sessionManager */
     char cd4_json[320], cd4_b64[512], murl[256];
@@ -3614,7 +3639,7 @@ int psn_api_voice_connect(const char *session_id) {
     snprintf(pbody2, sizeof(pbody2), "{\"customData4\":\"%s\"}", cd4_b64);
     int patch_http = activate_voice_member(murl, pbody1, pbody2);
     if (!voice_http_ok(patch_http)) {
-        ps5_audio_set_mode(AUDIO_MODE_IDLE);
+        psn_voice_fx_voice_route(AUDIO_MODE_IDLE);
         psn_webrtc_stop();
         remove_voice_peer(bid, peer_id, phdr);
         snprintf(g_last_error, sizeof(g_last_error), "Activar voz en el grupo HTTP %d", patch_http);
@@ -3686,7 +3711,7 @@ static void *voice_disconnect_cleanup_thread(void *arg) {
 
 void psn_api_voice_disconnect(void) {
     /* Stop WebRTC & hardware audio immediately so leaving a party feels instant (<20ms). */
-    if (g_voice_active) ps5_audio_set_mode(AUDIO_MODE_IDLE);
+    if (g_voice_active) psn_voice_fx_voice_route(AUDIO_MODE_IDLE);
     psn_webrtc_stop();
     if (g_voice_poll_running) {
         g_voice_poll_stop = 1;
@@ -3707,7 +3732,7 @@ void psn_api_voice_disconnect(void) {
         log_voice_counters();
 #endif
         EVENT("voice_end", 0);
-        ps5_audio_set_mode(AUDIO_MODE_IDLE);
+        psn_voice_fx_voice_route(AUDIO_MODE_IDLE);
     }
     g_voice_active = 0;
     g_voice_party_id[0] = '\0';

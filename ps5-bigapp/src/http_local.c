@@ -168,7 +168,8 @@ static int http_req(const char *method, const char *path, const char *body, char
     if (!method || !path || !out || cap < 2) return -1;
     out[0] = '\0';
 
-    int tmo = (!strncmp(path, "/api/psn/clip_stream/", 21) || !strncmp(path, "/api/psn/voice/", 15)) ? 15 : 6;
+    int tmo = (!strncmp(path, "/api/psn/clip_stream/", 21) || !strncmp(path, "/api/psn/voice/", 15)) ? 15 :
+              (!strncmp(path, "/api/update/check", 17) ? 25 : 6);
     int fd = connect_local(tmo);
     if (fd < 0) return -1;
 
@@ -187,7 +188,8 @@ static int http_req(const char *method, const char *path, const char *body, char
 
     size_t raw_cap = cap + 1024u;
     if (raw_cap > 131072u) raw_cap = 131072u;
-    static char raw[131072];
+    char *raw = (char *)malloc(raw_cap);
+    if (!raw) { close(fd); return -7; }
     size_t total = 0;
     while (total < raw_cap - 1u) {
         ssize_t r = recv(fd, raw + total, raw_cap - 1u - total, 0);
@@ -199,14 +201,16 @@ static int http_req(const char *method, const char *path, const char *body, char
     close(fd);
 
     char *hdr_end = find_hdr_end(raw, total);
-    if (!hdr_end) return -1;
+    if (!hdr_end) { free(raw); return -1; }
     size_t hdr_bytes = (size_t)(hdr_end - raw) + 4u;
-    if (hdr_bytes > total) return -1;
+    if (hdr_bytes > total) { free(raw); return -1; }
     size_t copy_len = total - hdr_bytes;
-    if (!complete(raw, hdr_end, copy_len) || copy_len >= cap || !copy_len) return -6;
-    if (strncmp(raw, "HTTP/1.", 7) || raw[8] != ' ' || raw[9] != '2') return -5;
+    if (!complete(raw, hdr_end, copy_len) || copy_len >= cap || !copy_len) { free(raw); return -6; }
     memcpy(out, raw + hdr_bytes, copy_len);
     out[copy_len] = '\0';
+    int bad_status = (strncmp(raw, "HTTP/1.", 7) || raw[8] != ' ' || raw[9] != '2');
+    free(raw);
+    if (bad_status) return -5;
     if (!strncmp(out, "{\"ok\":false", 11)) return -8;
     return 0;
 }

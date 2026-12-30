@@ -551,13 +551,21 @@ int psn_http_request(const char *method,
     (void)mbedtls_ssl_set_hostname(&ssl, host);
     mbedtls_ssl_set_bio(&ssl, &fd, bio_send, bio_recv, NULL);
 
+    /* Socket reads/writes time out every 10s; bound retries so a stalled peer
+       cannot keep an HTTP worker (or an OTA download) spinning forever. */
+    int stalls = 0;
     while ((rc = mbedtls_ssl_handshake(&ssl)) != 0) {
-        if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) {
-            uint32_t vrfy = mbedtls_ssl_get_verify_result(&ssl);
-            snprintf(resp->error, sizeof(resp->error), "tls_handshake=-0x%x vrfy=0x%x",
-                     (unsigned)(-rc), (unsigned)vrfy);
-            goto cleanup;
+        if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
+            if (++stalls > 3) {
+                snprintf(resp->error, sizeof(resp->error), "tls_handshake timeout");
+                goto cleanup;
+            }
+            continue;
         }
+        uint32_t vrfy = mbedtls_ssl_get_verify_result(&ssl);
+        snprintf(resp->error, sizeof(resp->error), "tls_handshake=-0x%x vrfy=0x%x",
+                 (unsigned)(-rc), (unsigned)vrfy);
+        goto cleanup;
     }
 
     char req_hdr[8192];
@@ -584,22 +592,36 @@ int psn_http_request(const char *method,
     }
 
     size_t off = 0;
+    stalls = 0;
     while (off < (size_t)hlen) {
         rc = mbedtls_ssl_write(&ssl, (const unsigned char *)req_hdr + off, (size_t)hlen - off);
         if (rc > 0) {
             off += (size_t)rc;
-        } else if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) {
+            stalls = 0;
+        } else if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
+            if (++stalls > 3) {
+                snprintf(resp->error, sizeof(resp->error), "ssl_write timeout");
+                goto cleanup;
+            }
+        } else {
             snprintf(resp->error, sizeof(resp->error), "ssl_write=-0x%x", (unsigned)(-rc));
             goto cleanup;
         }
     }
 
     off = 0;
+    stalls = 0;
     while (body && off < body_len) {
         rc = mbedtls_ssl_write(&ssl, (const unsigned char *)body + off, body_len - off);
         if (rc > 0) {
             off += (size_t)rc;
-        } else if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) {
+            stalls = 0;
+        } else if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
+            if (++stalls > 3) {
+                snprintf(resp->error, sizeof(resp->error), "ssl_write_body timeout");
+                goto cleanup;
+            }
+        } else {
             snprintf(resp->error, sizeof(resp->error), "ssl_write_body=-0x%x", (unsigned)(-rc));
             goto cleanup;
         }
@@ -614,6 +636,7 @@ int psn_http_request(const char *method,
         goto cleanup;
     }
 
+    stalls = 0;
     for (;;) {
         if (raw_len + 4096u >= raw_cap) {
             if (raw_cap >= PSN_HTTP_MAX_BODY + 8192u) { incomplete=1;break; }
@@ -627,9 +650,12 @@ int psn_http_request(const char *method,
         rc = mbedtls_ssl_read(&ssl, (unsigned char *)raw + raw_len, raw_cap - 1u - raw_len);
         if (rc > 0) {
             raw_len += (size_t)rc;
+            stalls = 0;
         } else if (rc == 0 || rc == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
             break;
-        } else if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) {
+        } else if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
+            if (++stalls > 3) { incomplete=1; break; }
+        } else {
             incomplete=1;break;
         }
     }
