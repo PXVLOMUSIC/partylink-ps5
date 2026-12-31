@@ -16,7 +16,7 @@
 
 // Only accept known PartyLink installations, never a caller-provided destination.
 const char *psn_ota_root_from_link(const char *data, size_t len) {
-    static const char *const roots[]={"/data/homebrew/PPSA99501","/data/homebrew/PPSA99500","/data/homebrew/PSA99500"};
+    static const char *const roots[]={"/data/homebrew/PPSA99501","/data/PPSA99501","/data/homebrew/PPSA99500","/data/homebrew/PSA99500"};
     if (!data || len>=96) return NULL;
     if (len && !data[len-1]) --len;
     while (len && (data[len-1]=='\r' || data[len-1]=='\n' || data[len-1]=='/')) --len;

@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -15,10 +16,39 @@ static int g_log_sock = -1;
 static struct sockaddr_in g_log_addr;
 
 #define NET_LOG_RING_CAP 24576u
+#define NET_LOG_ERR_FILE "/data/partylink/last_error.log"
+#define NET_LOG_ERR_MAX  32768l
 static pthread_mutex_t g_ring_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_log_ring[NET_LOG_RING_CAP];
 static size_t g_ring_head = 0;
 static size_t g_ring_len = 0;
+
+static int is_important_log(const char *s) {
+    if (!s) return 0;
+    return strstr(s, "error") || strstr(s, "Error") || strstr(s, "ERROR") ||
+           strstr(s, "fail") || strstr(s, "Fail") || strstr(s, "FAIL") ||
+           strstr(s, "[share]") || strstr(s, "oauth") || strstr(s, "npsso") ||
+           strstr(s, "bind(") || strstr(s, "timeout") || strstr(s, "status=4") ||
+           strstr(s, "status=5") || strstr(s, "[ota]");
+}
+
+static void persist_error_line(const char *stamped, size_t slen) {
+#ifndef PLNK_EMBEDDED
+    struct stat st;
+    const char *mode = "ab";
+    if (stat(NET_LOG_ERR_FILE, &st) == 0 && st.st_size > NET_LOG_ERR_MAX) {
+        mode = "wb";
+    }
+    FILE *f = fopen(NET_LOG_ERR_FILE, mode);
+    if (f) {
+        (void)fwrite(stamped, 1, slen, f);
+        fclose(f);
+    }
+#else
+    (void)stamped;
+    (void)slen;
+#endif
+}
 
 static void ring_append(const char *line, size_t len) {
     if (!line || len == 0) return;
@@ -34,12 +64,16 @@ static void ring_append(const char *line, size_t len) {
     if (sn <= 0) return;
     size_t slen = (size_t)sn;
     if (slen >= sizeof(stamped)) slen = sizeof(stamped) - 1;
+    int save_disk = is_important_log(stamped);
 
     pthread_mutex_lock(&g_ring_lock);
     for (size_t i = 0; i < slen; ++i) {
         g_log_ring[g_ring_head] = stamped[i];
         g_ring_head = (g_ring_head + 1u) % NET_LOG_RING_CAP;
         if (g_ring_len < NET_LOG_RING_CAP) g_ring_len++;
+    }
+    if (save_disk) {
+        persist_error_line(stamped, slen);
     }
     pthread_mutex_unlock(&g_ring_lock);
 }

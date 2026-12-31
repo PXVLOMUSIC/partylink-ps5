@@ -30,7 +30,16 @@
 static int is_sinkhole_ip(uint32_t ip_be) {
     uint32_t ip = ntohl(ip_be);
     if (ip == 0u) return 1;
-    if ((ip & 0xff000000u) == 0x7f000000u) return 1; /* 127.0.0.0/8 */
+    if ((ip & 0xff000000u) == 0x7f000000u) return 1; /* 127.0.0.0/8 loopback */
+    if ((ip & 0xff000000u) == 0x0a000000u) return 1; /* 10.0.0.0/8 RFC1918 */
+    if ((ip & 0xfff00000u) == 0xac100000u) return 1; /* 172.16.0.0/12 RFC1918 */
+    if ((ip & 0xffff0000u) == 0xc0a80000u) return 1; /* 192.168.0.0/16 RFC1918 */
+    if ((ip & 0xffff0000u) == 0xa9fe0000u) return 1; /* 169.254.0.0/16 link-local */
+    /* Known PS4/PS5 homebrew sinkhole DNS IPs (NanoDNS/Nomadic, Al-Azif, update blockers) */
+    if (ip == 0x3ed22675u) return 1; /* 62.210.38.117 (NanoDNS / Nomadic) */
+    if (ip == 0xa5e35391u) return 1; /* 165.227.83.145 (Al-Azif primary) */
+    if (ip == 0xc0f1dd4fu) return 1; /* 192.241.221.79 (Al-Azif secondary) */
+    if (ip == 0xa8eb5c6cu) return 1; /* 168.235.92.108 (PS update blocker) */
     return 0;
 }
 
@@ -133,8 +142,8 @@ static int udp_dns_query(const char *server_ip, const char *host, uint32_t *out_
     if (fd < 0) return -1;
 
     struct timeval tv;
-    tv.tv_sec = 2;
-    tv.tv_usec = 0;
+    tv.tv_sec = 1;
+    tv.tv_usec = 500000;
     (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
@@ -198,6 +207,46 @@ static void dns_cache_store(const char *host, uint32_t ip_be) {
     pthread_mutex_unlock(&g_dns_lock);
 }
 
+#ifndef PSN_HTTP_NO_TLS
+static int doh_dns_query(const char *server_ip, const char *path_prefix, const char *host, uint32_t *out_ip_be) {
+    char url[320];
+    snprintf(url, sizeof(url), "https://%s%s%s&type=A", server_ip, path_prefix, host);
+    psn_http_response_t resp;
+    memset(&resp, 0, sizeof(resp));
+    int rc = psn_http_request("GET", url, "Accept: application/dns-json\r\n", NULL, 0, &resp);
+    if (rc != 0 || resp.status_code != 200 || !resp.body || resp.body_len == 0) {
+        psn_http_free_response(&resp);
+        return -1;
+    }
+    const char *p = strstr(resp.body, "\"Answer\"");
+    if (!p) p = resp.body;
+    int found = -1;
+    while ((p = strstr(p, "\"data\"")) != NULL) {
+        p += 6;
+        while (*p == ' ' || *p == ':' || *p == '\t') p++;
+        if (*p != '"') continue;
+        p++;
+        const char *end = strchr(p, '"');
+        if (!end) break;
+        size_t len = (size_t)(end - p);
+        if (len >= 7 && len <= 15) {
+            char ip_str[24];
+            memcpy(ip_str, p, len);
+            ip_str[len] = '\0';
+            struct in_addr ia;
+            if (inet_pton(AF_INET, ip_str, &ia) == 1 && !is_sinkhole_ip(ia.s_addr)) {
+                *out_ip_be = ia.s_addr;
+                found = 0;
+                break;
+            }
+        }
+        p = end + 1;
+    }
+    psn_http_free_response(&resp);
+    return found;
+}
+#endif
+
 int psn_dns_resolve_ipv4(const char *host, uint32_t *out_ip_be, char *source_buf, size_t source_cap) {
     if (!host || !out_ip_be) return -1;
 
@@ -236,16 +285,30 @@ int psn_dns_resolve_ipv4(const char *host, uint32_t *out_ip_be, char *source_buf
     }
 
 #endif
-    const char *dns_servers[2] = { "1.1.1.1", "8.8.8.8" };
-    for (int i = 0; i < 2; ++i) {
+    const char *dns_servers[4] = { "8.8.8.8", "1.1.1.1", "9.9.9.9", "8.8.4.4" };
+    for (int i = 0; i < 4; ++i) {
         if (udp_dns_query(dns_servers[i], host, out_ip_be) == 0) {
             dns_cache_store(host, *out_ip_be);
             if (source_buf && source_cap > 0) {
                 snprintf(source_buf, source_cap, "udp:%s", dns_servers[i]);
             }
+            uint32_t iph = ntohl(*out_ip_be);
+            net_log_printf("[dns] fallback udp:%s %s -> %u.%u.%u.%u", dns_servers[i], host,
+                           (iph >> 24) & 0xffu, (iph >> 16) & 0xffu, (iph >> 8) & 0xffu, iph & 0xffu);
             return 0;
         }
     }
+
+#ifndef PSN_HTTP_NO_TLS
+    if (doh_dns_query("8.8.8.8", "/resolve?name=", host, out_ip_be) == 0) {
+        dns_cache_store(host, *out_ip_be);
+        if (source_buf && source_cap > 0) snprintf(source_buf, source_cap, "doh:8.8.8.8");
+        uint32_t iph = ntohl(*out_ip_be);
+        net_log_printf("[dns] fallback doh:8.8.8.8 %s -> %u.%u.%u.%u", host,
+                       (iph >> 24) & 0xffu, (iph >> 16) & 0xffu, (iph >> 8) & 0xffu, iph & 0xffu);
+        return 0;
+    }
+#endif
 
     if (source_buf && source_cap > 0) snprintf(source_buf, source_cap, "failed");
     return -1;

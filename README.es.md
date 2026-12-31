@@ -13,12 +13,12 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Release-v1.1.0-0070d1?style=for-the-badge" alt="Release v1.1.0" />
+  <img src="https://img.shields.io/badge/Release-v1.1.1-0070d1?style=for-the-badge" alt="Release v1.1.1" />
   <a href="https://prosperostore.net/app/PPSA99501/"><img src="https://img.shields.io/badge/Prospero_Store-Instalaci%C3%B3n_1_Clic-f59e0b?style=for-the-badge" alt="Prospero Store" /></a>
   <img src="https://img.shields.io/badge/Plataforma-PS5%20Homebrew%20(PPSA99501)-1e293b?style=for-the-badge" alt="PS5 Homebrew" />
   <img src="https://img.shields.io/badge/Voz-Opus%2048%20kHz%20WebRTC-22c55e?style=for-the-badge" alt="Opus 48 kHz" />
   <img src="https://img.shields.io/badge/V%C3%ADdeo-Clips%20HD%20960x540@60fps-38bdf8?style=for-the-badge" alt="Clips HD" />
-  <img src="https://img.shields.io/badge/Idiomas-5%20(ES%2FEN%2FFR%2FDE%2FPT)-a855f7?style=for-the-badge" alt="5 Idiomas" />
+  <img src="https://img.shields.io/badge/Idiomas-7%20(ES%2FEN%2FFR%2FDE%2FPT%2FAR%2FZH)-a855f7?style=for-the-badge" alt="7 Idiomas" />
   <img src="https://img.shields.io/badge/Licencia-MIT-slate?style=for-the-badge" alt="Licencia MIT" />
 </p>
 
@@ -78,7 +78,7 @@ Funciona de forma **100 % autónoma en la PS5** (no hace falta PC en tiempo de e
   - **Reproductor integrado de videoclips HD (`960×540 @ 60 fps` + AAC 48 kHz):** reproduce clips compartidos en los chats directamente en la PS5 con pausa y avance/retroceso, silenciando automáticamente la música del menú.
 - **Cambiador de voz en tiempo real, Soundboard y RNNoise:** 8 perfiles de voz (Normal, Demonio, Ardilla, Robot, Walkie-Talkie limpio, Cueva, Narrador, Iglesia) + perfiles propios, 10 sonidos reales con anti-eco automático para el DualSense + subida de `.WAV` propios, supresión de ruido RNNoise y Noise Gate.
 - **Visor de Pantalla Compartida (En desarrollo — No disponible todavía):** ver la pantalla compartida de amigos (Share Screen entrante) está todavía en desarrollo y por ahora no funciona de forma estable.
-- **Panel Web para móvil/PC (`http://<IP-PS5>:8095/`) y Actualizador opcional:** controla llamadas, volumen, efectos de voz, sonidos, chat y ajustes desde el móvil sin salir del juego. Incluye **5 idiomas** (`ES`, `EN`, `FR`, `DE`, `PT`), **8 temas degradados** y actualizaciones opcionales desde GitHub verificadas por SHA-256.
+- **Panel Web para móvil/PC (`http://<IP-PS5>:8095/`), Test de red y Actualizador opcional:** controla llamadas, volumen, efectos de voz, sonidos (con los 10 `.WAV` de serie y subida de `.WAV` propios), chat y ajustes desde el móvil sin salir del juego. Incluye **7 idiomas** (`ES`, `EN`, `FR`, `DE`, `PT`, `AR` con soporte RTL completo, `ZH` chino simplificado), **8 temas degradados**, **Test de red/DNS/elfldr integrado** y actualizaciones opcionales desde GitHub verificadas por SHA-256.
 
 ---
 
@@ -90,18 +90,18 @@ Abre **Prospero Store** en tu PS5, busca **PartyLink (`PPSA99501`)** y pulsa **I
 ### Requisitos
 - Una PlayStation 5 liberada con **`elfldr` activo en el puerto `9021`** (necesario para que PartyLink autolance su demonio `partylink.elf`), **FTP** (`ftpsrv` / `etaHEN`) e **Itemzflow** o **Homebrew Launcher**.
 - Conexión a internet activa en la PS5.
-- **Nota importante sobre DNS / NanoDNS:** tu DNS debe bloquear los **servidores de actualizaciones de PS5** (`*.update.playstation.net`, `fus01.ps5.update.playstation.net`), pero debe **permitir** las APIs móviles de la PlayStation App (`ca.account.sony.com`, `m.np.playstation.com`, `rtc.np.playstation.net`, `np-pushpacket`). Si usas una DNS de bloqueo total (`127.0.0.1` / NanoDNS estricto) que bloquea *todos* los dominios de Sony, el inicio de sesión con `npsso` dará error al vincular la cuenta. Permitir esas APIs móviles **no** vincula tu cuenta al sistema de la PS5 ni descarga actualizaciones.
-- Una cuenta de PlayStation Network (lee el aviso de seguridad de arriba).
+- **Compatible con NanoDNS / Nomadic / Al-Azif activado (Bypass DNS automático para PSN):** desde **`v1.1.1`**, puedes **mantener NanoDNS (`62.210.38.117`), Al-Azif o cualquier DNS bloqueador de actualizaciones activado** en tu PS5. Cuando el DNS del sistema bloquea las APIs móviles de PSN (`0.0.0.0`, `127.0.0.1`, etc.), PartyLink resuelve automáticamente solo sus llamadas internas vía UDP (`8.8.8.8` / `1.1.1.1` / `9.9.9.9`) + fallback HTTPS DoH (`8.8.8.8:443`), manteniendo las actualizaciones de firmware de Sony 100 % bloqueadas a nivel de sistema (`UpdDNS:BLK`).
+- **Cuenta de PlayStation Network activada:** cualquier cuenta de PSN que haya iniciado sesión **al menos una vez** en una PS4 o PS5 original (aunque luego borraste el usuario local de la consola). *Nota: las cuentas nuevas creadas solo desde web/móvil no pueden crear ni entrar en grupos de Sony hasta iniciar sesión una vez en una PlayStation real.*
 
 > [!IMPORTANT]
-> **Compatibilidad de firmware:** PartyLink v1.0.0 ha sido testeado actualmente **solo en PS5 Firmware 14.00**. Otros firmwares liberados aún no han sido probados; si lo pruebas en otro firmware, abre un *Issue* en GitHub para compartir si te funciona.
+> **Compatibilidad de firmware:** confirmado funcionando en **PS5 Firmware 14.00** y **14.23** (¡con NanoDNS activado!). Compilado con el último `ps5-payload-sdk` incluyendo offsets de **14.40 / 14.42**. Si lo pruebas en otro firmware, abre un *Issue* en GitHub con tu versión de FW, `elfldr` y `/data/partylink/last_error.log` o `http://<IP-PS5>:8095/api/log`.
 
 ---
 
-### Opción A: Aplicación nativa de PS5 (Recomendada)
+### Opción B: Instalación manual (FTP / USB)
 
 1. **Descarga la última versión**
-   Ve a la sección [Releases](https://github.com/PXVLOMUSIC/partylink-ps5/releases) y descarga **`PartyLink-v1.0.0-PPSA99501.zip`**.
+   Ve a la sección [Releases](https://github.com/PXVLOMUSIC/partylink-ps5/releases) y descarga **`PartyLink-v1.1.1-PPSA99501.zip`**.
 
 2. **Descomprime el archivo**
    Obtendrás una carpeta llamada `PPSA99501` con `eboot.bin`, `sce_sys/` y `assets/partylink.elf`.

@@ -409,15 +409,23 @@ static int load_wav_to_48k_locked(const char *path) {
 
 static int build_sound_catalog_locked(sb_entry_t *entries, int max_entries) {
     int count = 0;
-    const char *root=psn_ota_active_root();
+    const char *root = psn_ota_active_root();
+    const char *candidates[5] = {
+        root,
+        "/data/homebrew/PPSA99501",
+        "/data/PPSA99501",
+        "/data/homebrew/PPSA99500",
+        "/app0"
+    };
     for (int i = 0; i < NUM_BUILTIN_SOUNDS && count < max_entries; ++i) {
-        char p1[256], p2[256];
-        snprintf(p1, sizeof(p1), "%s/assets/sounds/%s", root ? root : "/app0", kBuiltinSounds[i].file);
-        snprintf(p2, sizeof(p2), "%s/%s", SB_APP_DIR_2, kBuiltinSounds[i].file);
+        char pbuf[256];
         const char *chosen = NULL;
         struct stat st;
-        if (stat(p1, &st) == 0) chosen = p1;
-        else if (stat(p2, &st) == 0) chosen = p2;
+        for (int c = 0; c < 5; ++c) {
+            if (!candidates[c] || !candidates[c][0]) continue;
+            snprintf(pbuf, sizeof(pbuf), "%s/assets/sounds/%s", candidates[c], kBuiltinSounds[i].file);
+            if (stat(pbuf, &st) == 0) { chosen = pbuf; break; }
+        }
         if (chosen) {
             sb_entry_t *e = &entries[count++];
             snprintf(e->id, sizeof(e->id), "%s", kBuiltinSounds[i].id);

@@ -251,19 +251,22 @@ constexpr std::array<Theme, 8> kThemes{{
     {"PINK", hex(0xe895d4u), hex(0xbb8edau)},
 }};
 
-constexpr int kNumLangs = 5;
-constexpr const char *kLangCodes[kNumLangs] = {"ES", "EN", "FR", "DE", "PT"};
+constexpr int kNumLangs = 7;
+constexpr const char *kLangCodes[kNumLangs] = {"ES", "EN", "FR", "DE", "PT", "AR", "ZH"};
 constexpr const char *kTabNames[kNumLangs][4] = {
     {"Social", "Chats", "Grupo", "Ajustes"},
     {"Social", "Chats", "Party", "Settings"},
     {"Social", "Chats", "Groupe", "Réglages"},
     {"Sozial", "Chats", "Party", "Optionen"},
     {"Social", "Chats", "Grupo", "Ajustes"},
+    {"الاجتماعي", "الدردشة", "المجموعة", "الإعدادات"},
+    {"社交", "聊天", "派对", "设置"},
 };
 int g_lang = 0;
 int g_theme = 0;
 void build_background() noexcept;
 #include "themes.hpp"
+#include "i18n_ar_zh.hpp"
 bool vice_city() noexcept { return g_theme==0 || g_theme==4 || studio::custom(); }
 bool g_sfx_enabled = true;
 bool g_music_enabled = true;
@@ -306,8 +309,9 @@ std::uint8_t *g_icon_rgba = nullptr;
 constexpr int g_icon_sz = 76;
 
 std::uint8_t *g_font_reg_buf = nullptr, *g_font_bold_buf = nullptr;
-stbtt_fontinfo g_font_reg{}, g_font_bold{};
-bool g_has_reg = false, g_has_bold = false;
+std::uint8_t *g_font_ar_buf = nullptr, *g_font_zh_buf = nullptr;
+stbtt_fontinfo g_font_reg{}, g_font_bold{}, g_font_ar{}, g_font_zh{};
+bool g_has_reg = false, g_has_bold = false, g_has_ar = false, g_has_zh = false;
 
 constexpr int kMaxGlyphs = 4096, kGlyphPoolBytes = 4 * 1024 * 1024;
 struct CachedGlyph { int cp, px_size, bold, w, h, x0, y0, adv; std::uint32_t offset; bool used; };
@@ -326,7 +330,10 @@ const CachedGlyph *get_glyph(int cp, int px_size, int bold) noexcept {
     }
     bool ub = (bold != 0) && g_has_bold; if (!ub && !g_has_reg) return nullptr;
     stbtt_fontinfo *fi = ub ? &g_font_bold : &g_font_reg;
-    float sc = stbtt_ScaleForPixelHeight(fi, static_cast<float>(px_size));
+    float eff_px = static_cast<float>(px_size);
+    if (g_has_ar && ((cp >= 0x0600 && cp <= 0x06FF) || (cp >= 0xFB50 && cp <= 0xFEFF))) { fi = &g_font_ar; eff_px *= 1.24f; }
+    else if (g_has_zh && ((cp >= 0x2E80 && cp <= 0x9FFF) || (cp >= 0xFF00 && cp <= 0xFFEF))) fi = &g_font_zh;
+    float sc = stbtt_ScaleForPixelHeight(fi, eff_px);
     int adv = 0, lsb = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     stbtt_GetCodepointHMetrics(fi, cp, &adv, &lsb);
     stbtt_GetCodepointBitmapBox(fi, cp, sc, sc, &x0, &y0, &x1, &y1);
@@ -555,6 +562,7 @@ int utf8_next(const char *&p) noexcept {
 const char *tr_ui(const char *s) noexcept {
     if (!s || !s[0] || g_lang <= 0 || g_lang >= kNumLangs) return s;
     const int L = g_lang;
+    if (L == 5 || L == 6) return plnk_i18n::lookup_ar_zh(s, L);
     struct TrRow { const char *es; const char *en; const char *fr; const char *de; const char *pt; };
     static const TrRow kTr[] = {
         {"Centro social", "Social Hub", "Centre social", "Soziales", "Centro social"},
@@ -788,6 +796,167 @@ const char *tr_ui(const char *s) noexcept {
         {"error de actualización", "update error", "erreur de MàJ", "Update-Fehler", "erro de atualização"},
         {"espera", "wait", "attendez", "bitte warten", "aguarde"},
         {"espera un momento", "please wait", "veuillez patienter", "bitte warten", "aguarde um momento"},
+        /* Complete 100% UI, toasts, modals & hints coverage */
+        {"Sin sesión", "Not signed in", "Non connecté", "Nicht angemeldet", "Sem sessão"},
+        {"Cerrar sesión", "Sign out", "Déconnexion", "Abmelden", "Sair da conta"},
+        {"Sin audio", "No audio", "Sans audio", "Kein Audio", "Sem áudio"},
+        {"Micro off", "Mic off", "Micro off", "Mikro aus", "Micro off"},
+        {"Sin servicio", "No service", "Hors service", "Kein Dienst", "Sem serviço"},
+        {"Aviso", "Notice", "Avis", "Hinweis", "Aviso"},
+        {"Mensaje PSN", "PSN Message", "Message PSN", "PSN-Nachricht", "Mensagem PSN"},
+        {"Mensajes PSN", "PSN Messages", "Messages PSN", "PSN-Nachrichten", "Mensagens PSN"},
+        {"Abrir chat", "Open chat", "Ouvrir le chat", "Chat öffnen", "Abrir chat"},
+        {"Trofeos PSN", "PSN Trophies", "Trophées PSN", "PSN-Trophäen", "Troféus PSN"},
+        {"Grupo PSN", "PSN Group", "Groupe PSN", "PSN-Gruppe", "Grupo PSN"},
+        {"Integrado en PS5", "Built into PS5", "Intégré à la PS5", "In PS5 integriert", "Integrado no PS5"},
+        {"Vincula tu cuenta una vez para iniciar automáticamente", "Link your account once to sign in automatically", "Liez votre compte une fois pour vous connecter automatiquement", "Konto einmal verknüpfen für automatischen Login", "Vincule sua conta uma vez para entrar automaticamente"},
+        {"Iniciando PartyLink", "Starting PartyLink", "Démarrage de PartyLink", "PartyLink wird gestartet", "Iniciando PartyLink"},
+        {"Conectando al servicio de la consola. Se reintentará automáticamente.", "Connecting to console service. Retrying automatically.", "Connexion au service console. Nouvelle tentative auto.", "Verbinde mit Konsolendienst. Automatischer Neuversuch.", "Conectando ao serviço do console. Tentando novamente."},
+        {"Comprueba que PartyLink está activo. Volveremos a intentar la conexión automáticamente.", "Check that PartyLink is running. Retrying connection automatically.", "Vérifiez que PartyLink est actif. Nouvelle tentative auto.", "Prüfe, ob PartyLink aktiv ist. Verbinde erneut...", "Verifique se o PartyLink está ativo. Tentando novamente."},
+        {"Recuperando tu sesión de PSN…", "Restoring your PSN session...", "Récupération de votre session PSN...", "PSN-Sitzung wird wiederhergestellt...", "Recuperando sua sessão PSN..."},
+        {"Vincula tu cuenta para ver tus grupos.", "Link your account to view your parties.", "Liez votre compte pour voir vos groupes.", "Verknüpfe dein Konto, um Partys zu sehen.", "Vincule sua conta para ver seus grupos."},
+        {"No se han detectado llamadas. Puedes buscarlas desde Chats.", "No active calls found. You can check from Chats.", "Aucun appel détecté. Vérifiez depuis Chats.", "Keine Anrufe gefunden. Prüfe unter Chats.", "Nenhuma chamada detectada. Verifique em Chats."},
+        {"No hay grupos visibles. Prueba a ver todos o crea uno.", "No visible groups. Try showing all or create one.", "Aucun groupe visible. Affichez tout ou créez-en un.", "Keine sichtbaren Gruppen. Alle zeigen oder neu erstellen.", "Nenhum grupo visível. Mostre todos ou crie um."},
+        {"Vincula tu cuenta", "Link your account", "Liez votre compte", "Konto verknüpfen", "Vincule sua conta"},
+        {"1. Escanea el QR con la cámara del móvil.", "1. Scan the QR code with your phone camera.", "1. Scannez le QR avec votre téléphone.", "1. Scanne den QR-Code mit dem Handy.", "1. Escaneie o QR com a câmera do celular."},
+        {"3. Pégalo y pulsa Vincular PS5 desde el móvil.", "3. Paste it and tap Link PS5 on your phone.", "3. Collez-le et appuyez sur Lier PS5 sur mobile.", "3. Einfügen und auf dem Handy PS5 verknüpfen tippen.", "3. Cole e toque em Vincular PS5 no celular."},
+        {"3. Introdúcelo en Ajustes de PartyLink.", "3. Enter it in PartyLink Settings.", "3. Saisissez-le dans les Paramètres de PartyLink.", "3. In den PartyLink-Einstellungen eingeben.", "3. Digite-o nas Configurações do PartyLink."},
+        {"Conecta el móvil y la PS5 a la misma red.", "Connect your phone and PS5 to the same network.", "Connectez le mobile et la PS5 au même réseau.", "Verbinde Handy und PS5 mit demselben Netzwerk.", "Conecte o celular e o PS5 na mesma rede."},
+        {"El panel móvil no está disponible", "Companion phone UI unavailable", "Interface mobile indisponible", "Handy-Oberfläche nicht verfügbar", "Painel móvel indisponível"},
+        {"Preparando el panel móvil…", "Starting companion phone UI...", "Préparation du panneau mobile...", "Starte Handy-Oberfläche...", "Preparando o painel móvel..."},
+        {"También puedes vincular desde Ajustes.", "You can also link from Settings.", "Vous pouvez aussi lier depuis Paramètres.", "Du kannst auch über Einstellungen verknüpfen.", "Você também pode vincular em Ajustes."},
+        {"No hay amigos conectados", "No friends online", "Aucun ami en ligne", "Keine Freunde online", "Nenhum amigo online"},
+        {"No hay amigos visibles", "No visible friends", "Aucun ami visible", "Keine sichtbaren Freunde", "Nenhum amigo visível"},
+        {"Error de carga. Vuelve a seleccionar el chat.", "Loading error. Select the chat again.", "Erreur de chargement. Rouvrez le chat.", "Ladefehler. Wähle den Chat erneut.", "Erro ao carregar. Selecione o chat novamente."},
+        {"Cargando videoclip…", "Loading video clip...", "Chargement du clip vidéo...", "Videoclip wird geladen...", "Carregando videoclipe..."},
+        {"Círculo para cancelar", "Circle to cancel", "Rond pour annuler", "Kreis zum Abbrechen", "Círculo para cancelar"},
+        {"Círculo para volver", "Circle to go back", "Rond pour revenir", "Kreis für Zurück", "Círculo para voltar"},
+        {"Sube tus propios .WAV desde el móvil (:8095)", "Upload custom .WAV files from your phone (:8095)", "Importez vos .WAV depuis votre mobile (:8095)", "Eigene .WAV-Dateien per Handy hochladen (:8095)", "Envie seus próprios .WAV pelo celular (:8095)"},
+        {"Señal", "Signal", "Signal", "Signal", "Sinal"},
+        {"Sin señal", "No signal", "Aucun signal", "Kein Signal", "Sem sinal"},
+        {"Vincular desde el móvil", "Link from phone", "Lier depuis le mobile", "Per Handy verknüpfen", "Vincular pelo celular"},
+        {"Guía en el móvil", "Phone guide", "Guide sur mobile", "Anleitung am Handy", "Guia no celular"},
+        {"Panel de cuenta desde un dispositivo de tu red local", "Account panel from any device on your local network", "Panneau de compte depuis votre réseau local", "Kontopanel von einem Gerät im lokalen Netzwerk", "Painel de conta a partir da sua rede local"},
+        {"Mantén en privado el código de acceso a tu cuenta.", "Keep your account access token private.", "Gardez votre code d'accès privé.", "Halte deinen Zugangs-Token privat.", "Mantenha o código de acesso da sua conta privado."},
+        {"L1  /  R1     Pestañas           L     Cursor           R     Desplazar", "L1  /  R1     Tabs           L     Cursor           R     Scroll", "L1  /  R1     Onglets           L     Curseur           R     Défiler", "L1  /  R1     Reiter           L     Cursor           R     Scrollen", "L1  /  R1     Abas           L     Cursor           R     Rolar"},
+        {"R3   ·   Buscar llamada o unirse", "R3   ·   Find or join call", "R3   ·   Chercher ou rejoindre", "R3   ·   Anruf suchen / beitreten", "R3   ·   Buscar ou entrar"},
+        {"Triángulo   ·   Favorito", "Triangle   ·   Favorite", "Triangle   ·   Favori", "Dreieck   ·   Favorit", "Triângulo   ·   Favorito"},
+        {"Perfil de trofeos privado u oculto en PSN", "Trophy profile is private or hidden on PSN", "Profil de trophées privé ou masqué sur PSN", "Trophäenprofil auf PSN privat oder verborgen", "Perfil de troféus privado ou oculto na PSN"},
+        {"Cargando información del perfil...", "Loading profile information...", "Chargement des infos du profil...", "Lade Profilinformationen...", "Carregando informações do perfil..."},
+        {"Esta acción se aplicará directamente en tu cuenta PSN.", "This action applies directly to your PSN account.", "Cette action s'applique directement à votre compte PSN.", "Diese Aktion wird direkt auf dein PSN-Konto angewendet.", "Esta ação será aplicada diretamente na sua conta PSN."},
+        {"Sí, eliminar (X)", "Yes, remove (X)", "Oui, supprimer (X)", "Ja, entfernen (X)", "Sim, remover (X)"},
+        {"Sí, bloquear (X)", "Yes, block (X)", "Oui, bloquer (X)", "Ja, blockieren (X)", "Sim, bloquear (X)"},
+        {"Añadir favorito", "Add favorite", "Ajouter aux favoris", "Als Favorit hinzufügen", "Adicionar favorito"},
+        {"Cerrar (O)", "Close (O)", "Fermer (O)", "Schließen (O)", "Fechar (O)"},
+        {"Usa el cursor o la cruceta para elegir una opción · O para cerrar", "Use cursor or D-pad to pick an option · O to close", "Utilisez le curseur ou la croix · O pour fermer", "Mit Cursor oder Steuerkreuz wählen · O zum Schließen", "Use o cursor ou direcional para escolher · O para fechar"},
+        {"¿Cerrar sesión en PartyLink?", "Sign out of PartyLink?", "Se déconnecter de PartyLink ?", "Von PartyLink abmelden?", "Sair da conta no PartyLink?"},
+        {"¿Borrar el código NPSSO?", "Delete NPSSO token?", "Supprimer le code NPSSO ?", "NPSSO-Token löschen?", "Apagar o código NPSSO?"},
+        {"Tendrás que vincular tu cuenta otra vez.", "You will need to link your account again.", "Vous devrez lier votre compte à nouveau.", "Du musst dein Konto erneut verknüpfen.", "Você precisará vincular sua conta novamente."},
+        {"La sesión actual puede seguir activa.", "The current session may remain active.", "La session actuelle peut rester active.", "Die aktuelle Sitzung bleibt evtl. aktiv.", "A sessão atual pode continuar ativa."},
+        {"Cerrar sesión (X)", "Sign out (X)", "Déconnexion (X)", "Abmelden (X)", "Sair (X)"},
+        {"Borrar (X)", "Delete (X)", "Supprimer (X)", "Löschen (X)", "Apagar (X)"},
+        {"Cancelar  (O)", "Cancel  (O)", "Annuler  (O)", "Abbrechen  (O)", "Cancelar  (O)"},
+        {"¿Iniciar grupo de voz?", "Start voice party?", "Lancer un groupe vocal ?", "Sprach-Party starten?", "Iniciar grupo de voz?"},
+        {"L1/R1 Cursor · L2 Símb · R2 Mayús", "L1/R1 Cursor · L2 Symb · R2 Caps", "L1/R1 Curseur · L2 Symb · R2 Maj", "L1/R1 Cursor · L2 Symb · R2 Groß", "L1/R1 Cursor · L2 Símb · R2 Maiúsc"},
+        {"L1/R1 Cursor  ·  L2 Símb  ·  R2 Mayús", "L1/R1 Cursor  ·  L2 Symb  ·  R2 Caps", "L1/R1 Curseur  ·  L2 Symb  ·  R2 Maj", "L1/R1 Cursor  ·  L2 Symb  ·  R2 Groß", "L1/R1 Cursor  ·  L2 Símb  ·  R2 Maiúsc"},
+        {"Elige un sticker (X) · O Cerrar", "Pick a sticker (X) · O Close", "Choisissez un sticker (X) · O Fermer", "Sticker wählen (X) · O Schließen", "Escolha um sticker (X) · O Fechar"},
+        {"L1 / R1 Cambiar pack", "L1 / R1 Switch pack", "L1 / R1 Changer de pack", "L1 / R1 Paket wechseln", "L1 / R1 Trocar pacote"},
+        /* Toasts & status messages */
+        {"No se pudieron consultar las llamadas disponibles", "Could not check available calls", "Impossible de vérifier les appels disponibles", "Verfügbare Anrufe konnten nicht geprüft werden", "Não foi possível consultar as chamadas disponíveis"},
+        {"Sesión PSN caducada (401)", "PSN session expired (401)", "Session PSN expirée (401)", "PSN-Sitzung abgelaufen (401)", "Sessão PSN expirada (401)"},
+        {"PSN denegó el acceso (403)", "PSN denied access (403)", "Accès refusé par PSN (403)", "PSN verweigerte Zugriff (403)", "PSN negou o acesso (403)"},
+        {"PSN devolvió un formato desconocido (415)", "PSN returned an unknown format (415)", "Format inconnu renvoyé par PSN (415)", "PSN lieferte unbekanntes Format (415)", "PSN retornou formato desconhecido (415)"},
+        {"PSN pidió esperar (429)", "PSN rate-limited request (429)", "Limite PSN atteinte, patientez (429)", "PSN-Rate-Limit erreicht (429)", "PSN pediu para aguardar (429)"},
+        {"PSN no devolvió el adjunto (502)", "PSN did not return attachment (502)", "Pièce jointe non renvoyée par PSN (502)", "PSN lieferte keinen Anhang (502)", "PSN não retornou o anexo (502)"},
+        {"No se pudo descargar el adjunto", "Could not download attachment", "Impossible de télécharger la pièce jointe", "Anhang konnte nicht geladen werden", "Não foi possível baixar o anexo"},
+        {"Espera a que se cargue la foto", "Wait for the photo to load", "Attendez le chargement de la photo", "Warte, bis das Foto geladen ist", "Aguarde a foto carregar"},
+        {"No se pudo ampliar la foto", "Could not open full photo", "Impossible d'agrandir la photo", "Foto konnte nicht vergrößert werden", "Não foi possível ampliar a foto"},
+        {"No hay más fotos cargadas", "No more loaded photos", "Plus aucune photo chargée", "Keine weiteren Fotos geladen", "Não há mais fotos carregadas"},
+        {"Grupo visible", "Group shown", "Groupe affiché", "Gruppe sichtbar", "Grupo visível"},
+        {"Grupo ocultado", "Group hidden", "Groupe masqué", "Gruppe ausgeblendet", "Grupo ocultado"},
+        {"Favorito actualizado", "Favorite updated", "Favori mis à jour", "Favorit aktualisiert", "Favorito atualizado"},
+        {"Amigo eliminado", "Friend removed", "Ami supprimé", "Freund entfernt", "Amigo removido"},
+        {"No se pudo eliminar al amigo", "Could not remove friend", "Impossible de supprimer l'ami", "Freund konnte nicht entfernt werden", "Não foi possível remover o amigo"},
+        {"Usuario bloqueado en PSN", "User blocked on PSN", "Utilisateur bloqué sur PSN", "Nutzer auf PSN blockiert", "Usuário bloqueado na PSN"},
+        {"No se pudo bloquear al usuario", "Could not block user", "Impossible de bloquer l'utilisateur", "Nutzer konnte nicht blockiert werden", "Não foi possível bloquear o usuário"},
+        {"Chat abierto", "Chat opened", "Chat ouvert", "Chat geöffnet", "Chat aberto"},
+        {"No se pudo abrir el chat", "Could not open chat", "Impossible d'ouvrir le chat", "Chat konnte nicht geöffnet werden", "Não foi possível abrir o chat"},
+        {"Saliste del grupo", "Left the party", "Vous avez quitté le groupe", "Party verlassen", "Você saiu do grupo"},
+        {"Grupo sin identificador", "Group missing ID", "Groupe sans identifiant", "Gruppe ohne Kennung", "Grupo sem identificador"},
+        {"Sal del grupo actual antes de cambiar", "Leave current party before switching", "Quittez le groupe actuel avant de changer", "Aktuelle Party vor dem Wechsel verlassen", "Saia do grupo atual antes de trocar"},
+        {"Uniéndote al grupo...", "Joining party...", "Connexion au groupe...", "Trete Party bei...", "Entrando no grupo..."},
+        {"No se pudo entrar en el grupo", "Could not join party", "Impossible de rejoindre le groupe", "Beitritt zur Party fehlgeschlagen", "Não foi possível entrar no grupo"},
+        {"No se pudo iniciar la voz. Pulsa X para reintentar", "Could not start voice. Press X to retry", "Échec du démarrage vocal. Appuyez sur X", "Sprache konnte nicht gestartet werden. X erneut", "Falha ao iniciar voz. Pressione X para tentar"},
+        {"Conectado · Al salir sigues en el grupo (usa Salir del grupo)", "Connected · You stay in party when closing app (use Leave Party)", "Connecté · Vous restez en appel en quittant (utilisez Quitter)", "Verbunden · Du bleibst beim Schließen in der Party", "Conectado · Ao sair você continua na call (use Sair do grupo)"},
+        {"Conexión de voz solicitada", "Voice connection requested", "Connexion vocale demandée", "Sprachverbindung angefordert", "Conexão de voz solicitada"},
+        {"Llamada disponible. Pulsa R3 o Unirse", "Call available. Press R3 or Join", "Appel disponible. Appuyez sur R3 ou Rejoindre", "Anruf verfügbar. R3 oder Beitreten drücken", "Chamada disponível. Pressione R3 ou Entrar"},
+        {"No se detectó una llamada en este chat", "No active call found in this chat", "Aucun appel détecté dans ce chat", "Kein aktiver Anruf in diesem Chat", "Nenhuma chamada detectada neste chat"},
+        {"No se confirmó el cierre de la pantalla", "Could not confirm screen close", "Fermeture d'écran non confirmée", "Schließen der Bildschirmfreigabe unbestätigt", "Não foi possível confirmar o fechamento da tela"},
+        {"Entra primero en un grupo de voz", "Join a voice party first", "Rejoignez d'abord un groupe vocal", "Tritt zuerst einer Sprach-Party bei", "Entre primeiro em um grupo de voz"},
+        {"Nadie comparte pantalla en este grupo", "Nobody is sharing screen in this party", "Personne ne partage d'écran ici", "Niemand teilt den Bildschirm in dieser Party", "Ninguém está compartilhando tela neste grupo"},
+        {"No se pudo iniciar el visor", "Could not start viewer", "Impossible de lancer le lecteur", "Viewer konnte nicht gestartet werden", "Não foi possível iniciar o visualizador"},
+        {"No se pudo abrir la pantalla", "Could not open shared screen", "Impossible d'ouvrir l'écran partagé", "Bildschirmfreigabe konnte nicht geöffnet werden", "Não foi possível abrir a tela"},
+        {"No se pudo desconectar", "Could not disconnect", "Impossible de se déconnecter", "Trennen fehlgeschlagen", "Não foi possível desconectar"},
+        {"Voz desconectada", "Voice disconnected", "Voix déconnectée", "Sprache getrennt", "Voz desconectada"},
+        {"Elige un grupo para entrar", "Pick a party to join", "Choisissez un groupe à rejoindre", "Wähle eine Party zum Beitreten", "Escolha um grupo para entrar"},
+        {"No se pudo iniciar el grupo", "Could not start party", "Impossible de lancer le groupe", "Party konnte nicht gestartet werden", "Não foi possível iniciar o grupo"},
+        {"El grupo gestiona el modo mientras estás en llamada", "Party manages audio mode while in call", "Le groupe gère le mode pendant l'appel", "Party verwaltet den Modus während des Anrufs", "O grupo gerencia o modo durante a chamada"},
+        {"Modo: Eco local", "Mode: Local echo", "Mode : Écho local", "Modus: Lokales Echo", "Modo: Eco local"},
+        {"No se pudo cambiar el modo", "Could not change mode", "Impossible de changer le mode", "Modus konnte nicht geändert werden", "Não foi possível mudar o modo"},
+        {"No se pudo cambiar la salida", "Could not change output", "Impossible de changer la sortie", "Ausgabe konnte nicht geändert werden", "Não foi possível mudar a saída"},
+        {"Mensaje enviado", "Message sent", "Message envoyé", "Nachricht gesendet", "Mensagem enviada"},
+        {"No se confirmó el envío. Revisa el chat", "Send not confirmed. Check the chat", "Envoi non confirmé. Vérifiez le chat", "Senden nicht bestätigt. Chat prüfen", "Envio não confirmado. Verifique o chat"},
+        {"Error añadiendo amigo", "Error adding friend", "Erreur lors de l'ajout d'ami", "Fehler beim Hinzufügen", "Erro ao adicionar amigo"},
+        {"No se pudo guardar el código", "Could not save token", "Impossible d'enregistrer le code", "Token konnte nicht gespeichert werden", "Não foi possível salvar o código"},
+        {"Cuenta PSN vinculada", "PSN account linked", "Compte PSN lié", "PSN-Konto verknüpft", "Conta PSN vinculada"},
+        {"Comprobando la sesión", "Checking session", "Vérification de la session", "Prüfe Sitzung", "Verificando a sessão"},
+        {"Error vinculando cuenta", "Error linking account", "Erreur de liaison du compte", "Fehler beim Verknüpfen des Kontos", "Erro ao vincular conta"},
+        {"No se pudo enviar el sticker", "Could not send sticker", "Impossible d'envoyer le sticker", "Sticker konnte nicht gesendet werden", "Não foi possível enviar o sticker"},
+        {"No se pudo ajustar el audio", "Could not adjust audio", "Impossible de régler l'audio", "Audio konnte nicht angepasst werden", "Não foi possível ajustar o áudio"},
+        {"Sin pistas de voz", "No voice tracks", "Aucune piste vocale", "Keine Sprachspuren", "Sem faixas de voz"},
+        {"Sin voz entrante", "No incoming voice", "Aucune voix entrante", "Keine eingehende Sprache", "Sem voz recebida"},
+        {"Error de voz", "Voice error", "Erreur vocale", "Sprachfehler", "Erro de voz"},
+        {"Micrófono silenciado", "Microphone muted", "Micro coupé", "Mikrofon stummgeschaltet", "Microfone silenciado"},
+        {"Sal del grupo actual antes de crear otro", "Leave current party before creating another", "Quittez le groupe actuel avant d'en créer un autre", "Verlasse die aktuelle Party zuerst", "Saia do grupo atual antes de criar outro"},
+        {"Sal del grupo antes de cerrar sesión", "Leave party before signing out", "Quittez le groupe avant de vous déconnecter", "Verlasse die Party vor dem Abmelden", "Saia do grupo antes de desconectar"},
+        {"No se pudo cerrar la sesión", "Could not sign out", "Impossible de se déconnecter", "Abmelden fehlgeschlagen", "Não foi possível sair da conta"},
+        {"Sesión cerrada", "Signed out", "Déconnecté", "Abgemeldet", "Sessão encerrada"},
+        {"Código borrado", "Token deleted", "Code supprimé", "Token gelöscht", "Código apagado"},
+        {"No se pudo borrar el código", "Could not delete token", "Impossible de supprimer le code", "Token konnte nicht gelöscht werden", "Não foi possível apagar o código"},
+        {"Voz normal", "Normal voice", "Voix normale", "Normale Stimme", "Voz normal"},
+        {"Sonido detenido", "Sound stopped", "Son arrêté", "Sound gestoppt", "Som interrompido"},
+        {"Error creando grupo", "Error creating party", "Erreur lors de la création du groupe", "Fehler beim Erstellen der Party", "Erro ao criar grupo"},
+        {"Grupo favorito actualizado", "Favorite group updated", "Groupe favori mis à jour", "Favoritengruppe aktualisiert", "Grupo favorito atualizado"},
+        {"Este grupo ya está iniciado. Pulsa Unirse", "This party is already active. Press Join", "Ce groupe est déjà actif. Appuyez sur Rejoindre", "Diese Party läuft bereits. Drücke Beitreten", "Este grupo já está ativo. Pressione Entrar"},
+        {"No hay grupo activo. Pulsa Iniciar", "No active party. Press Start", "Aucun groupe actif. Appuyez sur Lancer", "Keine aktive Party. Drücke Starten", "Nenhum grupo ativo. Pressione Iniciar"},
+        {"No se pudo guardar el tema", "Could not save theme", "Impossible d'enregistrer le thème", "Thema konnte nicht gespeichert werden", "Não foi possível salvar o tema"},
+        {"Sonido en avisos activado", "Alert sound enabled", "Son des alertes activé", "Hinweiston aktiviert", "Som de avisos ativado"},
+        {"Sonido en avisos silenciado", "Alert sound muted", "Son des alertes coupé", "Hinweiston stumm", "Som de avisos silenciado"},
+        {"No se pudo guardar el ajuste", "Could not save setting", "Impossible d'enregistrer le réglage", "Einstellung konnte nicht gespeichert werden", "Não foi possível salvar o ajuste"},
+        {"Sonidos activados", "UI sounds enabled", "Sons activés", "UI-Töne aktiviert", "Sons ativados"},
+        {"Sonidos silenciados", "UI sounds muted", "Sons coupés", "UI-Töne stumm", "Sons silenciados"},
+        {"Música no disponible", "Music unavailable", "Musique indisponible", "Musik nicht verfügbar", "Música indisponível"},
+        {"Música activada", "Music enabled", "Musique activée", "Musik aktiviert", "Música ativada"},
+        {"Música silenciada", "Music muted", "Musique coupée", "Musik stumm", "Música silenciada"},
+        {"Vincula tu cuenta con Introducir código", "Link your account via Enter NPSSO", "Liez votre compte via Saisir le code", "Konto über Token eingeben verknüpfen", "Vincule sua conta com Inserir código"},
+        {"Error al renovar", "Refresh error", "Erreur de renouvellement", "Aktualisierungsfehler", "Erro ao renovar"},
+        {"Comprobando sesión", "Checking session", "Vérification de la session", "Prüfe Sitzung", "Verificando sessão"},
+        {"No se pudo renovar la sesión", "Could not refresh session", "Impossible de renouveler la session", "Sitzung konnte nicht erneuert werden", "Não foi possível renovar a sessão"},
+        {"Sesión revalidada", "Session refreshed", "Session renouvelée", "Sitzung erneuert", "Sessão renovada"},
+        {"No se pudo exportar el registro", "Could not export log", "Impossible d'exporter le journal", "Log konnte nicht exportiert werden", "Não foi possível exportar o registro"},
+        {"Error descargando el videoclip", "Error downloading video clip", "Erreur de téléchargement du clip", "Fehler beim Laden des Videoclips", "Erro ao baixar o videoclipe"},
+        {"Tiempo de espera del vídeo agotado", "Video load timed out", "Délai d'attente vidéo expiré", "Zeitüberschreitung beim Laden des Videos", "Tempo limite do vídeo esgotado"},
+        {"No se pudo reproducir el vídeo", "Could not play video", "Impossible de lire la vidéo", "Video konnte nicht abgespielt werden", "Não foi possível reproduzir o vídeo"},
+        {"No se pudo leer el vídeo", "Could not read video", "Impossible de lire le flux vidéo", "Video konnte nicht gelesen werden", "Não foi possível ler o vídeo"},
+        {"Error al recibir vídeo", "Error receiving video", "Erreur de réception vidéo", "Fehler beim Videoempfang", "Erro ao receber vídeo"},
+        {"Sin imagen. Comprueba la emisión", "No video frame. Check the stream", "Aucune image. Vérifiez la diffusion", "Kein Bild. Prüfe den Stream", "Sem imagem. Verifique a transmissão"},
+        {"Conectado al grupo", "Connected to party", "Connecté au groupe", "Mit Party verbunden", "Conectado ao grupo"},
+        {"No se pudo unir al grupo", "Could not join party", "Impossible de rejoindre le groupe", "Beitritt fehlgeschlagen", "Não foi possível entrar no grupo"},
+        {"Test de red", "Network Test", "Test réseau", "Netzwerktest", "Teste de rede"},
+        {"Probando red y DNS...", "Testing network & DNS...", "Test réseau et DNS...", "Prüfe Netzwerk & DNS...", "Testando rede e DNS..."},
+        {"Test de red: Todo OK", "Network Test: All OK", "Test réseau : Tout OK", "Netzwerktest: Alles OK", "Teste de rede: Tudo OK"},
+        {"DNS bloquea APIs de PSN", "DNS blocks PSN APIs", "Le DNS bloque les API PSN", "DNS blockiert PSN-APIs", "DNS bloqueia APIs da PSN"},
+        {"Demonio no responde", "Daemon unreachable", "Démon injoignable", "Daemon nicht erreichbar", "Daemon inacessível"},
     };
     for (const auto &row : kTr) {
         if (!std::strcmp(s, row.es)) {
@@ -801,7 +970,9 @@ const char *tr_ui(const char *s) noexcept {
     ridx = (ridx + 1) & 7;
 
     int a = 0, b = 0;
-    if (std::sscanf(s, "%d en línea de %d", &a, &b) == 2) {
+    if (const char *pl = std::strstr(s, " en línea de ")) {
+        a = std::atoi(s);
+        b = std::atoi(pl + std::strlen(" en línea de "));
         const char *fmt = (L==1) ? "%d online of %d" : (L==2) ? "%d en ligne sur %d" : (L==3) ? "%d online von %d" : "%d online de %d";
         std::snprintf(out, 256, fmt, a, b); return out;
     }
@@ -817,9 +988,22 @@ const char *tr_ui(const char *s) noexcept {
         const char *fmt = (L==1) ? "%d of %d" : (L==2) ? "%d sur %d" : (L==3) ? "%d von %d" : "%d de %d";
         std::snprintf(out, 256, fmt, a, b); return out;
     }
-    if (std::sscanf(s, "Duración aviso: %ds", &a) == 1) {
+    if (!std::strncmp(s, "Duración aviso: ", std::strlen("Duración aviso: "))) {
+        a = std::atoi(s + std::strlen("Duración aviso: "));
         const char *fmt = (L==1) ? "Alert duration: %ds" : (L==2) ? "Durée alerte : %ds" : (L==3) ? "Anzeigedauer: %ds" : "Duração aviso: %ds";
         std::snprintf(out, 256, fmt, a); return out;
+    }
+    if (!std::strncmp(s, "Modo: ", 6)) {
+        const char *pfx = (L==1) ? "Mode: " : (L==2) ? "Mode : " : (L==3) ? "Modus: " : "Modo: ";
+        std::snprintf(out, 256, "%s%s", pfx, tr_ui(s + 6)); return out;
+    }
+    if (!std::strncmp(s, "Salida: ", 8)) {
+        const char *pfx = (L==1) ? "Output: " : (L==2) ? "Sortie : " : (L==3) ? "Ausgabe: " : "Saída: ";
+        std::snprintf(out, 256, "%s%s", pfx, tr_ui(s + 8)); return out;
+    }
+    if (!std::strncmp(s, "Tú · ", std::strlen("Tú · "))) {
+        const char *pfx = (L==1) ? "You · " : (L==2) ? "Toi · " : (L==3) ? "Du · " : "Você · ";
+        std::snprintf(out, 256, "%s%s", pfx, s + std::strlen("Tú · ")); return out;
     }
     if (std::sscanf(s, "Volumen de voz: %d%%", &a) == 1) {
         const char *fmt = (L==1) ? "Voice volume: %d%%" : (L==2) ? "Volume vocal : %d%%" : (L==3) ? "Sprachlautstärke: %d%%" : "Volume de voz: %d%%";
@@ -874,10 +1058,32 @@ const char *tr_ui(const char *s) noexcept {
                                    " convidou o grupo para entrar em uma party.";
         if (pre < 140) { std::snprintf(out, 256, "%.*s%s", (int)pre, s, rep); return out; }
     }
+    if (!std::strncmp(s, "¿Eliminar a ", 13)) {
+        const char *suf = std::strstr(s + 13, " de tu lista de amigos?");
+        if (suf) {
+            size_t nlen = static_cast<size_t>(suf - (s + 13));
+            const char *fmt = (L==1) ? "Remove %.*s from your friends list?" :
+                              (L==2) ? "Supprimer %.*s de vos amis ?" :
+                              (L==3) ? "%.*s aus deiner Freundesliste entfernen?" :
+                                       "Remover %.*s da sua lista de amigos?";
+            std::snprintf(out, 256, fmt, (int)nlen, s + 13); return out;
+        }
+    }
+    if (!std::strncmp(s, "¿Bloquear a ", 13)) {
+        const char *suf = std::strstr(s + 13, " en PlayStation Network?");
+        if (suf) {
+            size_t nlen = static_cast<size_t>(suf - (s + 13));
+            const char *fmt = (L==1) ? "Block %.*s on PlayStation Network?" :
+                              (L==2) ? "Bloquer %.*s sur PlayStation Network ?" :
+                              (L==3) ? "%.*s im PlayStation Network blockieren?" :
+                                       "Bloquear %.*s na PlayStation Network?";
+            std::snprintf(out, 256, fmt, (int)nlen, s + 13); return out;
+        }
+    }
     return s;
 }
 void draw_ttf(int x, int y, const char *text, int px_size, RGB c, bool bold, int max_w = 0) noexcept {
-    if (!text) return; text = tr_ui(text); stbtt_fontinfo *fi = (bold && g_has_bold) ? &g_font_bold : &g_font_reg; if (!g_has_reg && !g_has_bold) return;
+    if (!text) return; text = tr_ui(text); text = plnk_i18n::shape_arabic_rtl(text); stbtt_fontinfo *fi = (bold && g_has_bold) ? &g_font_bold : &g_font_reg; if (!g_has_reg && !g_has_bold) return;
     float sc = stbtt_ScaleForPixelHeight(fi, static_cast<float>(px_size)); int asc = 0, desc = 0, gap = 0; stbtt_GetFontVMetrics(fi, &asc, &desc, &gap);
     int base = y + static_cast<int>(static_cast<float>(asc) * sc), limit = max_w > 0 ? x + max_w : kW - 16, cx = x; const char *p = text;
     while (*p) {
@@ -891,7 +1097,7 @@ void draw_ttf(int x, int y, const char *text, int px_size, RGB c, bool bold, int
     }
 }
 int measure_ttf(const char *text, int px_size, bool bold) noexcept {
-    if (!text) return 0; text = tr_ui(text); int w = 0; const char *p = text;
+    if (!text) return 0; text = tr_ui(text); text = plnk_i18n::shape_arabic_rtl(text); int w = 0; const char *p = text;
     while (*p) { int cp = utf8_next(p); if (!cp) break; if (const CachedGlyph *g = get_glyph(cp, px_size, bold ? 1 : 0)) w += g->adv; }
     return w;
 }
@@ -1263,7 +1469,7 @@ bool g_upd_exit_now = false;
 bool g_upd_install_armed = false;
 int g_upd_modal_btn = 0;
 int g_upd_phase = 0;
-char g_upd_latest[64]{"v1.1.0"};
+char g_upd_latest[64]{"v1.1.1"};
 char g_upd_notes[16384]{};
 char g_upd_err[128]{};
 int g_upd_btn_x = 0, g_upd_btn_w = 0;
@@ -1273,7 +1479,7 @@ char g_upd_lines[kUpdMaxNoteLines][kUpdNoteLineLen];
 int g_upd_line_count = 0;
 int g_upd_scroll = 0;
 int g_upd_lines_lang = -1;
-constexpr const char *kAppVersion = "v1.1.0";
+constexpr const char *kAppVersion = "v1.1.1";
 
 struct UpdCheckResult {
     bool ok = false;
@@ -1287,6 +1493,14 @@ struct UpdCheckResult {
 static bool g_upd_poll_pending = false;
 static bool g_upd_poll_show = false;
 static std::uint64_t g_upd_poll_next_ms = 0;
+
+static bool g_diag_running = false;
+static bool g_diag_done = false;
+static int g_diag_elfldr = 0;
+static int g_diag_auth = 0;
+static int g_diag_psn = 0;
+static int g_diag_upd_blocked = 1;
+static std::uint64_t g_diag_poll_next_ms = 0;
 
 struct FocusRect { int x, y, w, h; };
 FocusRect g_c_targets[64]{};
@@ -1391,9 +1605,14 @@ void push_inapp_notif(int kind, const char *msg, const char *action="", const ch
     if (!g_notifs_enabled && !force_show) return;
     const char *clean = (!std::strncmp(msg, "PartyLink: ", 11)) ? (msg + 11) : msg;
     const auto now = mono_ms();
-    // Deduplicate identical active card
+    // Deduplicate identical active card OR same action+target (e.g. duplicate party invite from poll + push)
     for (int i = 0; i < kMaxUiNotifs; ++i) {
-        if (g_ui_notifs[i].active && !std::strcmp(g_ui_notifs[i].msg, clean) && now < g_ui_notifs[i].born_ms + g_ui_notifs[i].dur_ms) {
+        if (!g_ui_notifs[i].active || now >= g_ui_notifs[i].born_ms + g_ui_notifs[i].dur_ms) continue;
+        bool same_msg = !std::strcmp(g_ui_notifs[i].msg, clean);
+        bool same_act = (action && action[0] && target && target[0] &&
+                         !std::strcmp(g_ui_notifs[i].action, action) &&
+                         !std::strcmp(g_ui_notifs[i].target, target));
+        if (same_msg || same_act) {
             g_ui_notifs[i].born_ms = now;
             g_ui_notifs[i].dur_ms = static_cast<std::uint64_t>(g_notif_sec) * 1000ULL;
             return;
@@ -3004,7 +3223,7 @@ int selected_audio_output() noexcept {
     return g_live.out_port_type;
 }
 const char *audio_output_name(int route) noexcept {
-    return route==2?"Voz del grupo":route==1?"Mezcla":"TV / sistema";
+    return route==0?"Altavoces TV":"Mando / Cascos";
 }
 void cycle_mode() noexcept {
     if(g_live.voice_state>=1 && g_live.voice_state<=3){
@@ -3030,7 +3249,7 @@ void cycle_mode() noexcept {
     show_toast(next==0?"Modo: En espera":next==1?"Modo: Eco local":"Modo: Puente PSN");
 }
 void cycle_out() noexcept {
-    const int next=(selected_audio_output()+1)%3;
+    const int next=(selected_audio_output()==0)?2:0;
 #ifdef PLNK_EMBEDDED
     if(!plnk_daemon_active()){
         ps5_audio_set_out_port(next);
@@ -3393,6 +3612,38 @@ static void request_github_update_check(bool force, bool show_result) noexcept {
     (void)poll_github_update_async(force, show_result);
 }
 
+static bool poll_net_diag(bool run_now) noexcept {
+    char rep[512]{};
+    if (!g_live.daemon_ok) {
+        g_diag_running = false;
+        if (run_now) show_toast("Demonio no responde");
+        return false;
+    }
+    const char *path = run_now ? "/api/net/diag?async=1&run=1" : "/api/net/diag?async=1";
+    if (plnk_http_get(path, rep, sizeof(rep)) != 0) {
+        g_diag_running = false;
+        if (run_now) show_toast("Demonio no responde");
+        return false;
+    }
+    if (json_find_int(rep, "running", 0) != 0) {
+        g_diag_running = true;
+        g_diag_poll_next_ms = mono_ms() + 450ULL;
+        return false;
+    }
+    g_diag_running = false;
+    if (json_find_int(rep, "done", 0) != 0) {
+        g_diag_done = true;
+        g_diag_elfldr = json_find_int(rep, "elfldr", 0);
+        g_diag_auth = json_find_int(rep, "auth", 0);
+        g_diag_psn = json_find_int(rep, "psn", 0);
+        g_diag_upd_blocked = json_find_int(rep, "upd_blocked", 1);
+        if (g_diag_auth && g_diag_psn) show_toast("Test de red: Todo OK");
+        else show_toast("DNS bloquea APIs de PSN");
+        return true;
+    }
+    return false;
+}
+
 void start_ota_install() noexcept {
     if (!g_live.daemon_ok || g_upd_phase == 1 || g_upd_phase == 3) return;
     char rep[256]{};
@@ -3486,17 +3737,17 @@ struct SettingsTarget { int x,y,w,h; };
 constexpr SettingsTarget group_filters[]={{84,643,208,36},{304,643,332,36},{648,643,52,36},{712,643,52,36}};
 constexpr SettingsTarget settings_filters[]={{88,911,246,36},{346,911,432,36},{790,911,56,36},{858,911,58,36}};
 constexpr SettingsTarget controls[]={
-    {88,602,90,36},{190,602,90,36},{292,602,90,36},{394,602,90,36},{496,602,90,36},
+    {88,602,90,36},{190,602,90,36},{292,602,90,36},{394,602,90,36},{496,602,90,36},{598,602,90,36},{700,602,90,36},
     {88,684,240,38},{340,684,240,38},{592,684,240,38},
     {88,768,210,40},{310,768,166,40},{488,768,212,40},{712,768,204,40},
     {88,864,110,40},{212,864,110,40},{340,864,200,40},{552,864,200,40},
     settings_filters[0],settings_filters[1],settings_filters[2],settings_filters[3],
-    {1000,774,210,46},{1226,774,210,46},{1452,774,180,46},{1646,774,190,46}
+    {1000,774,210,46},{1226,774,210,46},{1452,774,180,46},{1646,774,190,46},{1646,834,190,42}
 };
 constexpr int setting_count=8+sizeof(controls)/sizeof(controls[0]);
-constexpr int logout_index=setting_count-2;
+constexpr int logout_index=setting_count-3;
 int setting_move(int sel,int dx,int dy) noexcept {
-    constexpr int first[]={0,4,8,13,16,20,24,28,setting_count};
+    constexpr int first[]={0,4,8,15,18,22,26,30,setting_count};
     auto allowed=[&](int v){ return v!=logout_index; }; // logout excluded from D-pad
     if(sel<0 || sel>=setting_count || !allowed(sel)) sel=0;
     for(int tries=0;tries<32;++tries){
@@ -4369,9 +4620,10 @@ void render_ui() noexcept {
         draw_filters(false,ac,txt,dim,green,ok);
 #ifdef PLNK_EMBEDDED
         if(g_live.in_rate){
-            char input_label[80];
-            std::snprintf(input_label,sizeof(input_label),"Micrófono: %u Hz  %s",g_live.in_rate,
-                g_live.hw_muted?"Silenciado":g_live.mic_peak?"Señal":"Sin señal");
+            char mic_lbl[40], input_label[96];
+            std::snprintf(mic_lbl,sizeof(mic_lbl),"%s",tr_ui("Micrófono"));
+            std::snprintf(input_label,sizeof(input_label),"%s: %u Hz  %s",mic_lbl,g_live.in_rate,
+                tr_ui(g_live.hw_muted?"Silenciado":g_live.mic_peak?"Señal":"Sin señal"));
             draw_ttf(488,826,input_label,17,g_live.mic_peak?ok:mut,true,420);
         }
 #endif
@@ -4427,6 +4679,19 @@ void render_ui() noexcept {
         draw_btn_box(1452, 774, 180, 46, local_account()?"Cerrar sesión":"Borrar código", hex(0x45141Cu), err, txt);
         draw_btn_box(1646, 774, 190, 46, g_upd_avail ? "Nueva versión" : "Actualizaciones",
                      g_upd_avail ? green : hex(0x1B2742u), g_upd_avail ? ok : ac, txt);
+        draw_btn_box(1646, 834, 190, 42, g_diag_running ? "Probando..." : "Test de red",
+                     hex(0x1B2742u), g_diag_done ? ((g_diag_auth && g_diag_psn) ? ok : err) : ac, txt);
+        if (g_diag_running) {
+            draw_ttf(1000, 844, "Probando red y DNS...", 16, ac, true, 630);
+        } else if (g_diag_done) {
+            char dline[160];
+            std::snprintf(dline, sizeof(dline), "elfldr:%s · Auth:%s · PSN:%s · UpdDNS:%s",
+                          g_diag_elfldr ? "OK" : "OFF",
+                          g_diag_auth ? "OK" : "ERR",
+                          g_diag_psn ? "OK" : "ERR",
+                          g_diag_upd_blocked ? "BLK" : "OPEN");
+            draw_ttf(1000, 844, dline, 16, (g_diag_auth && g_diag_psn) ? ok : err, true, 630);
+        }
         if(!g_show_cursor && g_header_focus < 0 && g_sel>=8 && g_sel<setting_count) {
             auto box=controls[g_sel-8];
             draw_focus_ring(box.x,box.y,box.w,box.h,10,ac);
@@ -5420,6 +5685,12 @@ void handle_cursor_click(int mx, int my) noexcept {
             if (mx >= 1452 && mx <= 1632) { g_confirm_logout = true; return; }
             if (mx >= 1646 && mx <= 1836) { show_toast("Comprobando..."); flush_ui_now(); request_github_update_check(true, true); return; }
         }
+        if (my >= 834 && my <= 876 && mx >= 1646 && mx <= 1836) {
+            show_toast("Probando red y DNS...");
+            flush_ui_now();
+            (void)poll_net_diag(true);
+            return;
+        }
     }
 }
 } // namespace
@@ -5474,6 +5745,8 @@ int main() {
     };
     g_has_reg = load_font("/app0/assets/fonts/font_reg.ttf", g_font_reg_buf, g_font_reg);
     g_has_bold = load_font("/app0/assets/fonts/font_bold.ttf", g_font_bold_buf, g_font_bold);
+    g_has_ar = load_font("/app0/assets/fonts/font_ar.ttf", g_font_ar_buf, g_font_ar);
+    g_has_zh = load_font("/app0/assets/fonts/font_zh.ttf", g_font_zh_buf, g_font_zh);
     if (!g_has_reg && g_has_bold) { g_font_reg = g_font_bold; g_has_reg = true; }
     studio::load();
 #ifdef PLNK_EMBEDDED
@@ -6239,6 +6512,9 @@ int main() {
                 }
                 if (g_upd_poll_pending && now >= g_upd_poll_next_ms) {
                     if (poll_github_update_async(false, false)) ui_dirty = true;
+                }
+                if (g_diag_running && now >= g_diag_poll_next_ms) {
+                    if (poll_net_diag(false)) ui_dirty = true;
                 }
                 if (g_upd_modal && (g_upd_phase == 1 || (g_upd_phase == 2 && g_upd_install_armed))) {
                     static std::uint64_t s_last_ota_poll = 0;

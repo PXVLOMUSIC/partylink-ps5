@@ -22,6 +22,7 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -29,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -94,8 +96,15 @@ static uint64_t g_ui_fg_ms = 0;
 static uint64_t g_ui_app_seen_ms = 0;
 static int g_notifs_enabled = 1;
 
-#define PARTYLINK_VERSION "v1.1.0"
+#define PARTYLINK_VERSION "v1.1.1"
 static pthread_mutex_t g_upd_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_diag_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_diag_running = 0;
+static int g_diag_done = 0;
+static int g_diag_elfldr = 0;
+static int g_diag_auth = 0;
+static int g_diag_psn = 0;
+static int g_diag_upd_blocked = 1;
 static int g_upd_checking = 0;
 static int g_upd_last_check_ok = 1;
 static int g_upd_checked = 0;
@@ -155,7 +164,7 @@ static int ota_fetch_text(const char *url, char *out, size_t cap, size_t *out_le
     for (int hop = 0; hop < 5; ++hop) {
         memset(&resp, 0, sizeof(resp));
         int rc = psn_http_request("GET", cur_url,
-            "User-Agent: PartyLink-PS5/1.1.0\r\nAccept: text/plain, */*\r\n",
+            "User-Agent: PartyLink-PS5/1.1.1\r\nAccept: text/plain, */*\r\n",
             NULL, 0, &resp);
         if (rc != 0) { psn_http_free_response(&resp); return -1; }
         if ((resp.status_code == 301 || resp.status_code == 302 ||
@@ -212,7 +221,7 @@ static void ota_run_check_sync(void) {
     memset(&resp, 0, sizeof(resp));
     int hrc = psn_http_request("GET",
         "https://api.github.com/repos/PXVLOMUSIC/partylink-ps5/releases/latest",
-        "User-Agent: PartyLink-PS5/1.1.0\r\nAccept: application/vnd.github+json\r\n",
+        "User-Agent: PartyLink-PS5/1.1.1\r\nAccept: application/vnd.github+json\r\n",
         NULL, 0, &resp);
     if (hrc == 0 && resp.status_code == 200 && resp.body && resp.body_len > 0) {
         psn_ota_release_t *rel = (psn_ota_release_t *)calloc(1, sizeof(*rel));
@@ -307,6 +316,87 @@ static void *ota_check_thread(void *arg) {
     return NULL;
 }
 
+/* Async network / DNS / elfldr diagnostic for Settings -> Test de red
+ * mode: 0 = raw system DNS (for update-block check), 1 = loopback literal, 2 = PartyLink PSN resolver (with UDP/DoH bypass)
+ */
+static int diag_probe_host(const char *host, const char *port_str, int mode, int timeout_ms) {
+    struct sockaddr_in target;
+    memset(&target, 0, sizeof(target));
+    target.sin_family = AF_INET;
+    target.sin_port = htons((uint16_t)atoi(port_str));
+
+    if (mode == 2) {
+        uint32_t ip_be = 0;
+        if (psn_dns_resolve_ipv4(host, &ip_be, NULL, 0) != 0) {
+            return 0;
+        }
+        target.sin_addr.s_addr = ip_be;
+    } else {
+        struct addrinfo hints, *res = NULL;
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res) {
+            return 0;
+        }
+        struct sockaddr_in *sin = (struct sockaddr_in *)res->ai_addr;
+        uint32_t ip = ntohl(sin->sin_addr.s_addr);
+        if (mode == 0 && (ip == 0u || (ip >> 24) == 127u || ip == 0x3ed22675u ||
+                          ip == 0xa5e35391u || ip == 0xc0f1dd4fu || ip == 0xa8eb5c6cu)) {
+            freeaddrinfo(res);
+            return 0;
+        }
+        target = *sin;
+        freeaddrinfo(res);
+    }
+
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return 0;
+    }
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    int rc = connect(fd, (struct sockaddr *)&target, sizeof(target));
+    int ok = 0;
+    if (rc == 0) {
+        ok = 1;
+    } else if (errno == EINPROGRESS) {
+        fd_set wfds;
+        FD_ZERO(&wfds);
+        FD_SET(fd, &wfds);
+        struct timeval tv;
+        tv.tv_sec = timeout_ms / 1000;
+        tv.tv_usec = (timeout_ms % 1000) * 1000;
+        if (select(fd + 1, NULL, &wfds, NULL, &tv) > 0) {
+            int so_err = 0;
+            socklen_t slen = sizeof(so_err);
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0 && so_err == 0) {
+                ok = 1;
+            }
+        }
+    }
+    close(fd);
+    return ok;
+}
+
+static void *net_diag_thread(void *arg) {
+    (void)arg;
+    int elf = diag_probe_host("127.0.0.1", "9021", 1, 900);
+    int auth = diag_probe_host("ca.account.sony.com", "443", 2, 2200);
+    int psn = diag_probe_host("m.np.playstation.com", "443", 2, 2200);
+    int upd_open = diag_probe_host("fus01.ps5.update.playstation.net", "443", 0, 1500);
+    pthread_mutex_lock(&g_diag_lock);
+    g_diag_elfldr = elf;
+    g_diag_auth = auth;
+    g_diag_psn = psn;
+    g_diag_upd_blocked = upd_open ? 0 : 1;
+    g_diag_done = 1;
+    g_diag_running = 0;
+    pthread_mutex_unlock(&g_diag_lock);
+    net_log_printf("[diag] elfldr=%d auth=%d psn=%d upd_blocked=%d", elf, auth, psn, upd_open ? 0 : 1);
+    return NULL;
+}
+
 static int http_download_verified(const char *url, const char *dst_path,
                                   const char *expected_sha, int require_elf) {
     char cur_url[2048];
@@ -318,7 +408,7 @@ static int http_download_verified(const char *url, const char *dst_path,
     for (int hop = 0; hop < 5; ++hop) {
         memset(&resp, 0, sizeof(resp));
         int rc = psn_http_request("GET", cur_url,
-            "User-Agent: PartyLink-PS5/1.1.0\r\nAccept: application/octet-stream\r\n",
+            "User-Agent: PartyLink-PS5/1.1.1\r\nAccept: application/octet-stream\r\n",
             NULL, 0, &resp);
         if (rc != 0) {
             net_log_printf("[update] HTTP fallo hop=%d rc=%d err=%s", hop, rc, resp.error);
@@ -873,7 +963,46 @@ static const char INDEX_HTML[] =
 "<div class='m'>Ping medio / Cortes<b id='sping'>-- / 0</b></div>"
 "</div></div>"
 "</div>"
+"</div>"
+"<div class='card' style='margin-top:14px'><h2>Voice Changer &amp; Soundboard <span id='fxtag' class='tag'>Normal</span></h2>"
+"<p class='hint'>Cambia tu voz en directo (48 kHz) o lanza sonidos en el grupo desde el móvil sin salir del juego.</p>"
+"<div id='fxpre' class='row' style='margin-bottom:10px'></div>"
+"<div class='row' style='gap:12px;align-items:center'>"
+"<label style='flex:1;min-width:140px;font-size:.78rem'>Tono (Pitch): <b id='fxpv'>0.0 st</b><input id='fxp' type='range' min='-1200' max='1200' step='50' value='0' oninput='sendFx()'></label>"
+"<label style='flex:1;min-width:140px;font-size:.78rem'>Robot Hz: <b id='fxrhv'>0 Hz</b><input id='fxrh' type='range' min='0' max='200' step='5' value='0' oninput='sendFx()'></label>"
+"<label style='flex:1;min-width:140px;font-size:.78rem'>Robot Mix: <b id='fxrmv'>0%</b><input id='fxrm' type='range' min='0' max='100' step='5' value='0' oninput='sendFx()'></label>"
+"</div>"
+"<div class='row' style='gap:12px;align-items:center;margin-top:6px'>"
+"<label style='flex:1;min-width:140px;font-size:.78rem'>Radio: <b id='fxradv'>0%</b><input id='fxrad' type='range' min='0' max='100' step='5' value='0' oninput='sendFx()'></label>"
+"<label style='flex:1;min-width:140px;font-size:.78rem'>Eco ms: <b id='fxemv'>120 ms</b><input id='fxem' type='range' min='20' max='350' step='10' value='120' oninput='sendFx()'></label>"
+"<label style='flex:1;min-width:140px;font-size:.78rem'>Eco Mix: <b id='fxexv'>0%</b><input id='fxex' type='range' min='0' max='100' step='5' value='0' oninput='sendFx()'></label>"
+"<label style='flex:1;min-width:140px;font-size:.78rem'>Drive: <b id='fxdrv'>0%</b><input id='fxdr' type='range' min='0' max='100' step='5' value='0' oninput='sendFx()'></label>"
+"</div>"
+"<div class='row' style='margin-top:10px'>"
+"<input id='fxname' type='text' placeholder='Nombre para tu perfil propio...' style='max-width:220px'>"
+"<button class='ok sm' onclick='saveFxProf()'>Guardar perfil</button>"
+"<button id='fxprev' class='sm' onclick='toggleFxPrev()'>Escuchar mi voz</button>"
+"<label><input id='fxrn' type='checkbox' onchange='setFxRN(this.checked)'> RNNoise</label>"
+"<label>Puerta de ruido <select id='fxgate' onchange='setFxGate(this.value)'><option value='0'>Desactivada</option>"
+"<option>-54</option><option>-51</option><option>-48</option><option>-45</option><option>-42</option>"
+"<option>-39</option><option>-36</option><option>-33</option><option>-30</option></select> dBFS</label>"
+"</div>"
+"<hr style='border:0;border-top:1px solid rgba(148,163,184,.16);margin:14px 0'>"
+"<div class='row' style='justify-content:space-between;align-items:center;margin-bottom:8px'>"
+"<b style='font-size:.88rem'>Panel de Sonidos (Soundboard)</b>"
+"<div class='row' style='gap:8px;align-items:center'>"
+"<label style='font-size:.75rem'>Vol: <b id='sbvv'>85%</b> <input id='sbv' type='range' min='0' max='200' step='5' value='85' style='width:90px' onchange='saveSbCfg()'></label>"
+"<label style='font-size:.75rem'><input id='sbm' type='checkbox' checked onchange='saveSbCfg()'> Oír yo</label>"
+"<button class='sm danger' onclick='stopSb()'>Parar</button>"
+"<button class='sm' onclick='loadFx()'>Actualizar</button>"
 "</div></div>"
+"<div id='sblist' class='row' style='gap:8px;margin-bottom:10px'></div>"
+"<div class='row' style='gap:8px;align-items:center'>"
+"<input id='sbfile' type='file' accept='.wav,audio/wav' style='max-width:240px;font-size:.76rem'>"
+"<button class='sm' onclick='uploadSb()'>Subir .WAV propio</button>"
+"<span id='sbmsg' class='hint' style='margin:0'></span>"
+"</div></div>"
+"</div>"
 "<div id='pn_ajustes' class='pane'><div class='grid'>"
 "<div class='card'><h2>Audio y Micrófono <span id='hwm' class='tag'>Micro: --</span></h2>"
 "<p class='hint'>Controla cómo circula tu voz entre el mando DualSense y los auriculares.</p>"
@@ -903,43 +1032,6 @@ static const char INDEX_HTML[] =
 "<div class='m'>Muestreo<b id='mr'>--</b></div>"
 "<div class='m'>Tramas / Cortes<b id='mf'>0 / 0</b></div>"
 "<div class='m'>Nivel micro<b id='mdb'>-96 dB</b></div>"
-"</div></div>"
-"<div class='card' style='grid-column:1/-1'><h2>Voice Changer &amp; Soundboard <span id='fxtag' class='tag'>Normal</span></h2>"
-"<p class='hint'>Cambia tu voz en directo (48 kHz) o lanza sonidos en el grupo desde el móvil sin salir del juego.</p>"
-"<div id='fxpre' class='row' style='margin-bottom:10px'></div>"
-"<div class='row' style='gap:12px;align-items:center'>"
-"<label style='flex:1;min-width:140px;font-size:.78rem'>Tono (Pitch): <b id='fxpv'>0.0 st</b><input id='fxp' type='range' min='-1200' max='1200' step='50' value='0' oninput='sendFx()'></label>"
-"<label style='flex:1;min-width:140px;font-size:.78rem'>Robot Hz: <b id='fxrhv'>0 Hz</b><input id='fxrh' type='range' min='0' max='200' step='5' value='0' oninput='sendFx()'></label>"
-"<label style='flex:1;min-width:140px;font-size:.78rem'>Robot Mix: <b id='fxrmv'>0%</b><input id='fxrm' type='range' min='0' max='100' step='5' value='0' oninput='sendFx()'></label>"
-"</div>"
-"<div class='row' style='gap:12px;align-items:center;margin-top:6px'>"
-"<label style='flex:1;min-width:140px;font-size:.78rem'>Radio: <b id='fxradv'>0%</b><input id='fxrad' type='range' min='0' max='100' step='5' value='0' oninput='sendFx()'></label>"
-"<label style='flex:1;min-width:140px;font-size:.78rem'>Eco ms: <b id='fxemv'>120 ms</b><input id='fxem' type='range' min='20' max='350' step='10' value='120' oninput='sendFx()'></label>"
-"<label style='flex:1;min-width:140px;font-size:.78rem'>Eco Mix: <b id='fxexv'>0%</b><input id='fxex' type='range' min='0' max='100' step='5' value='0' oninput='sendFx()'></label>"
-"<label style='flex:1;min-width:140px;font-size:.78rem'>Drive: <b id='fxdrv'>0%</b><input id='fxdr' type='range' min='0' max='100' step='5' value='0' oninput='sendFx()'></label>"
-"</div>"
-"<div class='row' style='margin-top:10px'>"
-"<input id='fxname' type='text' placeholder='Nombre para tu perfil propio...' style='max-width:220px'>"
-"<button class='ok sm' onclick='saveFxProf()'>Guardar perfil</button>"
-"<button id='fxprev' class='sm' onclick='toggleFxPrev()'>Escuchar mi voz</button>"
-"<label><input id='fxrn' type='checkbox' onchange='setFxRN(this.checked)'> RNNoise</label>"
-"<label>Puerta de ruido <select id='fxgate' onchange='setFxGate(this.value)'><option value='0'>Desactivada</option>"
-"<option>-54</option><option>-51</option><option>-48</option><option>-45</option><option>-42</option>"
-"<option>-39</option><option>-36</option><option>-33</option><option>-30</option></select> dBFS</label>"
-"</div>"
-"<hr style='border:0;border-top:1px solid rgba(148,163,184,.16);margin:14px 0'>"
-"<div class='row' style='justify-content:space-between;align-items:center;margin-bottom:8px'>"
-"<b style='font-size:.88rem'>Panel de Sonidos (Soundboard)</b>"
-"<div class='row' style='gap:8px;align-items:center'>"
-"<label style='font-size:.75rem'>Vol: <b id='sbvv'>85%</b> <input id='sbv' type='range' min='0' max='200' step='5' value='85' style='width:90px' onchange='saveSbCfg()'></label>"
-"<label style='font-size:.75rem'><input id='sbm' type='checkbox' checked onchange='saveSbCfg()'> Oír yo</label>"
-"<button class='sm err' onclick='stopSb()'>Parar</button>"
-"</div></div>"
-"<div id='sblist' class='row' style='gap:8px;margin-bottom:10px'></div>"
-"<div class='row' style='gap:8px;align-items:center'>"
-"<input id='sbfile' type='file' accept='.wav,audio/wav' style='max-width:240px;font-size:.76rem'>"
-"<button class='sm' onclick='uploadSb()'>Subir .WAV propio</button>"
-"<span id='sbmsg' class='hint' style='margin:0'></span>"
 "</div></div>"
 "<div class='card'><h2>Cuenta PSN <span id='psnbadge' class='tag'>Sin sesión</span></h2>"
 "<p class='hint'>Solo se configura una vez cada ~2 meses. La sesión se renueva sola cada hora sin desconectarte.</p>"
@@ -1284,19 +1376,19 @@ static const char INDEX_HTML[] =
 "`<div class='row' style='margin:0'><button class='sm ok' onclick=\"openParty('${p.sessionId}')\">Entrar</button>`+"
 "`${sh?`<button class='sm' onclick=\"watchShare('${p.sessionId}','${sh.accountId}','${sh.platform||''}');setTab('grupo')\">Ver Pantalla</button>`:''}`+"
 "`<button class='sm danger' onclick=\"leaveId('${p.sessionId}')\">Salir</button></div></div>`;}).join('')||'<p class=hint>No hay grupos activos</p>';}catch(e){}finally{busyParties=false;}}"
-"async function openParty(id){curSid=id;setTab('grupo');if(prevVState!==3)await voiceId(id);}"
-"async function connectCurVoice(){if(!curSid){toast('No hay grupo seleccionado');return;}await voiceId(curSid);}"
-"async function leaveCurParty(){if(!curSid)return;await leaveId(curSid);curSid='';}"
+"async function openParty(id){curSid=id;setTab('grupo');if(prevVState!==3)await voiceId(id,true);}"
+"async function connectCurVoice(){if(!curSid){toast('No hay grupo seleccionado');return;}await voiceId(curSid,true);}"
+"async function leaveCurParty(){if(!curSid)return;const id=curSid;curSid='';await leaveId(id);}"
 "async function inviteSel(){const sel=document.getElementById('ginv');if(!curSid||!sel||!sel.value){toast('Selecciona grupo y amigo');return;}"
 "const d=await req('/api/psn/parties/invite','POST',{sessionId:curSid,accountId:sel.value});toast(d.ok?'Invitación enviada':(d.error||'Error'));}"
 "async function watchShare(sid,aid,plat){toast('Conectando pantalla compartida...');const d=await req('/api/psn/share/start','POST',{sessionId:sid,accountId:aid,platform:plat});toast(d.ok?'Pantalla conectada':(d.error||'Error'));refresh();}"
 "async function stopShare(){await req('/api/psn/share/stop','POST',{});toast('Pantalla detenida');refresh();}"
-"async function voiceId(id){toast('Conectando voz WebRTC...');const d=await req('/api/psn/voice/connect','POST',{sessionId:id});toast(d.ok?'Voz conectada al grupo':(d.error||'Error de voz'));refresh();}"
+"async function voiceId(id,doJoin){toast('Conectando al grupo...');const d=await req('/api/psn/voice/connect_async','POST',{sessionId:id,join:doJoin?1:0});if(!d.ok){const d2=await req('/api/psn/voice/connect','POST',{sessionId:id});toast(d2.ok?'Voz conectada al grupo':(d2.error||'Error de voz'));}else toast('Conectando voz al grupo...');setTimeout(()=>{loadParties();refresh();},1200);}"
 "async function disconnectVoice(){await req('/api/psn/voice/disconnect','POST',{});toast('Voz desconectada');refresh();}"
 "async function createParty(id){toast('Creando grupo...');const d=await req('/api/psn/parties/create','POST',id?{invitee_account_id:id}:{});"
-"if(!d.ok)toast(d.error||'Error creando grupo');else{curSid=d.sessionId||'';document.getElementById('sid').value=curSid;await loadParties();setTab('grupo');if(curSid)await voiceId(curSid);}}"
-"async function joinId(id){if(!id)return;const d=await req('/api/psn/parties/join','POST',{sessionId:id});if(!d.ok){toast(d.error||'Error');return;}curSid=id;await loadParties();setTab('grupo');await voiceId(id);}"
-"async function leaveId(id){if(!id)return;const d=await req('/api/psn/parties/leave','POST',{sessionId:id});toast(d.ok?'Has salido del grupo':(d.error||'Error'));loadParties();}"
+"if(!d.ok)toast(d.error||'Error creando grupo');else{curSid=d.sessionId||'';document.getElementById('sid').value=curSid;await loadParties();setTab('grupo');if(curSid)await voiceId(curSid,false);}}"
+"async function joinId(id){if(!id)return;curSid=id;setTab('grupo');await voiceId(id,true);}"
+"async function leaveId(id){if(!id)return;toast('Saliendo del grupo...');const d=await req('/api/psn/parties/leave_async','POST',{sessionId:id});if(curSid===id)curSid='';document.getElementById('gmembers').innerHTML='<p class=hint>Sin grupo activo</p>';document.getElementById('vpeers').innerHTML='';toast(d.ok?'Has salido del grupo':(d.error||'Error'));setTimeout(()=>{loadParties();refresh();},900);}"
 "function joinParty(){joinId(document.getElementById('sid').value.trim());}"
 "function leaveParty(){leaveId(document.getElementById('sid').value.trim());}"
 "async function stopApp(){if(!confirm('¿Detener PartyLink en la PS5?'))return;await req('/api/stop','POST',{});toast('PartyLink detenido');}"
@@ -1570,6 +1662,8 @@ static const char INDEX_HTML[] =
 "if(navigator.getGamepads&&navigator.getGamepads()[0])pollGp();"
 "restartLive();"
 "document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(liveTimer);liveTimer=null;clearTimeout(socialTimer);socialTimer=null;}else{restartLive();scheduleSocial();}});"
+"const $=id=>document.getElementById(id);"
+"async function api(url,opt){if(opt&&opt.method==='POST'){const b=opt.body?JSON.parse(opt.body):{};return req(url,'POST',b);}return req(url,'GET');}"
 "let _fxPrev=0;"
 "function updFxLbls(){"
 "const p=+$('fxp').value;$('fxpv').textContent=(p/100).toFixed(1)+' st';"
@@ -2878,6 +2972,35 @@ static void handle_client(int cfd) {
             static const char ej[] = "{\"ok\":false,\"error\":\"Tamano max 3 MB\"}";
             send_response(cfd, "400 Bad Request", "application/json", ej, sizeof(ej) - 1);
         }
+    } else if (strcmp(method, "GET") == 0 && strncmp(path, "/api/net/diag", 13) == 0) {
+        int run_req = (strstr(path, "run=1") != NULL);
+        pthread_mutex_lock(&g_diag_lock);
+        if (run_req && !g_diag_running) {
+            g_diag_running = 1;
+            g_diag_done = 0;
+#ifndef PLNK_EMBEDDED
+            pthread_t dtid;
+            pthread_attr_t dattr;
+            int drc = -1;
+            if (pthread_attr_init(&dattr) == 0) {
+                (void)pthread_attr_setstacksize(&dattr, 128u * 1024u);
+                (void)pthread_attr_setdetachstate(&dattr, PTHREAD_CREATE_DETACHED);
+                drc = pthread_create(&dtid, &dattr, net_diag_thread, NULL);
+                pthread_attr_destroy(&dattr);
+            }
+            if (drc != 0) g_diag_running = 0;
+#else
+            g_diag_running = 0;
+#endif
+        }
+        int r_run = g_diag_running, r_done = g_diag_done;
+        int r_elf = g_diag_elfldr, r_auth = g_diag_auth, r_psn = g_diag_psn, r_upd = g_diag_upd_blocked;
+        pthread_mutex_unlock(&g_diag_lock);
+        char dj[256];
+        int dn = snprintf(dj, sizeof(dj),
+            "{\"ok\":true,\"running\":%d,\"done\":%d,\"daemon\":1,\"elfldr\":%d,\"auth\":%d,\"psn\":%d,\"upd_blocked\":%d}",
+            r_run, r_done, r_elf, r_auth, r_psn, r_upd);
+        send_response(cfd, "200 OK", "application/json", dj, (size_t)(dn > 0 ? dn : 0));
     } else if (strcmp(method, "GET") == 0 && strncmp(path, "/api/update/check", 17) == 0) {
         int force = (strstr(path, "force=1") != NULL);
         int async_mode = (strstr(path, "async=1") != NULL);

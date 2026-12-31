@@ -10,7 +10,7 @@
   "conceptId": "99501",
   "contentBadgeType": 2,
   "contentId": "UP9000-PPSA99501_00-PARTYLINK0000000",
-  "contentVersion": "01.100.000",
+  "contentVersion": "01.110.000",
   "downloadDataSize": 256,
   "localizedParameters": {
     "defaultLanguage": "es-ES",
@@ -21,7 +21,7 @@
       "titleName": "PartyLink"
     }
   },
-  "masterVersion": "01.10",
+  "masterVersion": "01.11",
   "pubtools": {
     "creationDate": "2026-08-22 00:00:00",
     "loudnessSnd0": "-24.00",
