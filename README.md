@@ -9,11 +9,12 @@
 </p>
 
 <p align="center">
-  <strong>Native PlayStation 5 Homebrew App & Background Voice Daemon for PSN Parties, Friends, Messaging & HD Video Clips — without linking your PSN account to the console.</strong>
+  <strong>🚀 The world's FIRST native PlayStation 5 homebrew app that connects jailbroken and retail (non-jailbroken) PlayStation consoles on official PSN Voice Parties — 100% standalone on PS5, background voice in-game, without linking your PSN account to the console.</strong>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Release-v1.0.0-0070d1?style=for-the-badge" alt="Release v1.0.0" />
+  <img src="https://img.shields.io/badge/Release-v1.1.0-0070d1?style=for-the-badge" alt="Release v1.1.0" />
+  <a href="https://prosperostore.net/app/PPSA99501/"><img src="https://img.shields.io/badge/Prospero_Store-1--Click_Install-f59e0b?style=for-the-badge" alt="Prospero Store" /></a>
   <img src="https://img.shields.io/badge/Platform-PS5%20Homebrew%20(PPSA99501)-1e293b?style=for-the-badge" alt="PS5 Homebrew" />
   <img src="https://img.shields.io/badge/Voice-Opus%2048%20kHz%20WebRTC-22c55e?style=for-the-badge" alt="Opus 48 kHz" />
   <img src="https://img.shields.io/badge/Video-HD%20Clips%20960x540@60fps-38bdf8?style=for-the-badge" alt="HD Video Clips" />
@@ -74,20 +75,25 @@ It runs **100% standalone on the PS5** (no PC required at runtime) and also serv
 - **Messaging & Rich Media:**
   - Real-time group and DM chat, sticker packs, image viewer, voice message playback, and automatic YouTube link previews (thumbnail + title).
   - **Built-in HD Video Clip Player (`960×540 @ 60 fps` + 48 kHz AAC):** Play shared PSN gameplay clips directly on the PS5 with play/pause and timeline scrubbing, while automatically muting menu ambient music.
-- **Share Screen Viewer (Beta):** Receive incoming friend Share Screen H.264 streams in theater or floating PiP mode.
-- **Companion Web UI (`http://<PS5-IP>:8095/`):** Control parties, volume, chat, and settings from your phone or PC without leaving your game. Includes **5 languages** (`ES`, `EN`, `FR`, `DE`, `PT`) and **8 built-in dual-gradient themes** plus a custom theme creator.
+- **Real-Time Voice Changer, Soundboard & RNNoise:** 8 voice presets (Normal, Demon, Chipmunk, Robot, clean Walkie-Talkie, Cave, Announcer, Church) + custom profiles, 10 built-in soundboard SFX with automatic DualSense anti-feedback ducking + custom `.WAV` uploads, RNNoise noise suppression, and Noise Gate.
+- **Share Screen Viewer (Work in Progress — Not Yet Supported):** Watching friends' incoming Share Screen streams is currently under development and not yet working reliably.
+- **Companion Web UI (`http://<PS5-IP>:8095/`) & Optional In-App Updater:** Control parties, volume, voice FX, soundboard, chat, and settings from your phone or PC without leaving your game. Includes **5 languages** (`ES`, `EN`, `FR`, `DE`, `PT`), **8 built-in dual-gradient themes**, and optional SHA-256 verified GitHub updates.
 
 ---
 
 ## Installation Guide
 
+### Option A — 1-Click Install via Prospero Store (Recommended)
+Open **Prospero Store** on your PS5, search for **PartyLink (`PPSA99501`)**, and press **Install** (or view the catalog page at https://prosperostore.net/app/PPSA99501/).
+
 ### Requirements
-- A jailbroken PlayStation 5 with **FTP** (e.g., `ftpsrv` / `etaHEN`) and **Itemzflow** or **Homebrew Launcher**.
+- A jailbroken PlayStation 5 with **`elfldr` running on port `9021`** (required so PartyLink can auto-launch its background daemon `partylink.elf`), **FTP** (`ftpsrv` / `etaHEN`), and **Itemzflow** or **Homebrew Launcher**.
 - Active internet connection on the PS5.
+- **Important DNS / NanoDNS Note:** Your DNS should block **PS5 firmware update servers** (e.g., `*.update.playstation.net`, `fus01.ps5.update.playstation.net`), but must **allow** Sony's PlayStation App mobile API endpoints (`ca.account.sony.com`, `m.np.playstation.com`, `rtc.np.playstation.net`, `np-pushpacket`). If a catch-all DNS (`127.0.0.1` / strict NanoDNS) blocks *all* Sony domains, `npsso` sign-in will fail with an account-linking error. Allowing those mobile API endpoints does **not** link your PSN account to the PS5 system profile or trigger firmware updates.
 - A PlayStation Network account (see the safety notice above).
 
 > [!IMPORTANT]
-> **Firmware Compatibility:** PartyLink v1.0.0 has currently been tested **only on PS5 Firmware 14.00**. Other jailbroken firmwares have not been tested yet — if you try it on another firmware, please open an Issue to share whether it works!
+> **Firmware Compatibility:** PartyLink has currently been tested **only on PS5 Firmware 14.00**. Reports on FW `14.23` and `14.42` are actively being investigated — if you test on another firmware, please open an Issue with your FW, loader/elfldr version, and `http://<PS5-IP>:8095/api/log`!
 
 ---
 

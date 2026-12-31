@@ -9,11 +9,12 @@
 </p>
 
 <p align="center">
-  <strong>Aplicación homebrew nativa de PlayStation 5 y demonio de voz en segundo plano para unirte a grupos oficiales de PSN, chatear y ver clips HD con amigos en consolas sin liberar — sin vincular tu cuenta de PSN a la consola y sin usar Discord.</strong>
+  <strong>🚀 La PRIMERA aplicación homebrew nativa de PlayStation 5 del mundo que conecta consolas liberadas y consolas sin liberar (stock) en grupos de voz oficiales de PSN — 100 % autónoma en PS5, con voz en segundo plano mientras juegas, sin vincular tu cuenta a la consola y sin usar Discord.</strong>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Release-v1.0.0-0070d1?style=for-the-badge" alt="Release v1.0.0" />
+  <img src="https://img.shields.io/badge/Release-v1.1.0-0070d1?style=for-the-badge" alt="Release v1.1.0" />
+  <a href="https://prosperostore.net/app/PPSA99501/"><img src="https://img.shields.io/badge/Prospero_Store-Instalaci%C3%B3n_1_Clic-f59e0b?style=for-the-badge" alt="Prospero Store" /></a>
   <img src="https://img.shields.io/badge/Plataforma-PS5%20Homebrew%20(PPSA99501)-1e293b?style=for-the-badge" alt="PS5 Homebrew" />
   <img src="https://img.shields.io/badge/Voz-Opus%2048%20kHz%20WebRTC-22c55e?style=for-the-badge" alt="Opus 48 kHz" />
   <img src="https://img.shields.io/badge/V%C3%ADdeo-Clips%20HD%20960x540@60fps-38bdf8?style=for-the-badge" alt="Clips HD" />
@@ -75,16 +76,21 @@ Funciona de forma **100 % autónoma en la PS5** (no hace falta PC en tiempo de e
 - **Mensajería y multimedia:**
   - Chat de grupo y mensajes directos en tiempo real, packs de stickers, visor de imágenes, notas de voz y previsualización automática de enlaces de YouTube (miniatura + título).
   - **Reproductor integrado de videoclips HD (`960×540 @ 60 fps` + AAC 48 kHz):** reproduce clips compartidos en los chats directamente en la PS5 con pausa y avance/retroceso, silenciando automáticamente la música del menú.
-- **Visor de Pantalla Compartida (Beta):** recibe retransmisiones H.264 de amigos en modo teatro o ventana flotante PiP.
-- **Panel Web para móvil/PC (`http://<IP-PS5>:8095/`):** controla llamadas, volumen, chat y ajustes desde el móvil sin salir del juego. Incluye **5 idiomas** (`ES`, `EN`, `FR`, `DE`, `PT`) y **8 temas degradados** más creador de temas propios.
+- **Cambiador de voz en tiempo real, Soundboard y RNNoise:** 8 perfiles de voz (Normal, Demonio, Ardilla, Robot, Walkie-Talkie limpio, Cueva, Narrador, Iglesia) + perfiles propios, 10 sonidos reales con anti-eco automático para el DualSense + subida de `.WAV` propios, supresión de ruido RNNoise y Noise Gate.
+- **Visor de Pantalla Compartida (En desarrollo — No disponible todavía):** ver la pantalla compartida de amigos (Share Screen entrante) está todavía en desarrollo y por ahora no funciona de forma estable.
+- **Panel Web para móvil/PC (`http://<IP-PS5>:8095/`) y Actualizador opcional:** controla llamadas, volumen, efectos de voz, sonidos, chat y ajustes desde el móvil sin salir del juego. Incluye **5 idiomas** (`ES`, `EN`, `FR`, `DE`, `PT`), **8 temas degradados** y actualizaciones opcionales desde GitHub verificadas por SHA-256.
 
 ---
 
 ## Guía de instalación
 
+### Opción A — Instalación en 1 clic desde Prospero Store (Recomendado)
+Abre **Prospero Store** en tu PS5, busca **PartyLink (`PPSA99501`)** y pulsa **Instalar** (ficha web: https://prosperostore.net/app/PPSA99501/).
+
 ### Requisitos
-- Una PlayStation 5 liberada con **FTP** (ej. `ftpsrv` / `etaHEN`) e **Itemzflow** o **Homebrew Launcher**.
-- Conexión a internet activa en la PS5 (puedes mantener el bloqueo de actualizaciones de Sony por DNS).
+- Una PlayStation 5 liberada con **`elfldr` activo en el puerto `9021`** (necesario para que PartyLink autolance su demonio `partylink.elf`), **FTP** (`ftpsrv` / `etaHEN`) e **Itemzflow** o **Homebrew Launcher**.
+- Conexión a internet activa en la PS5.
+- **Nota importante sobre DNS / NanoDNS:** tu DNS debe bloquear los **servidores de actualizaciones de PS5** (`*.update.playstation.net`, `fus01.ps5.update.playstation.net`), pero debe **permitir** las APIs móviles de la PlayStation App (`ca.account.sony.com`, `m.np.playstation.com`, `rtc.np.playstation.net`, `np-pushpacket`). Si usas una DNS de bloqueo total (`127.0.0.1` / NanoDNS estricto) que bloquea *todos* los dominios de Sony, el inicio de sesión con `npsso` dará error al vincular la cuenta. Permitir esas APIs móviles **no** vincula tu cuenta al sistema de la PS5 ni descarga actualizaciones.
 - Una cuenta de PlayStation Network (lee el aviso de seguridad de arriba).
 
 > [!IMPORTANT]
