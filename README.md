@@ -232,6 +232,12 @@ Bug reports, pull requests, new UI translations, and code improvements are very 
 
 ---
 
+## Acknowledgments
+
+- **[@Ghassenmega7](https://x.com/Ghassenmega7)** — Special thanks for hands-on testing, diagnostics, and confirming **PS5 Firmware 14.23** support and the automatic **NanoDNS** PSN bypass in `v1.1.1`.
+
+---
+
 ## License & Disclaimer
 
 Released under the **[MIT License](LICENSE)**.

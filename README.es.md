@@ -169,6 +169,12 @@ PartyLink utiliza el token `npsso` de 64 caracteres de la web oficial de Sony (n
 
 ---
 
+## Agradecimientos
+
+- **[@Ghassenmega7](https://x.com/Ghassenmega7)** — Muchas gracias por las pruebas reales, los diagnósticos y confirmar el soporte en **PS5 Firmware 14.23** y el bypass automático de **NanoDNS** en `v1.1.1`.
+
+---
+
 ## Licencia y aviso legal
 
 Publicado bajo **[Licencia MIT](LICENSE)**.
